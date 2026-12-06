@@ -45,13 +45,15 @@ final class CameraModel: NSObject, @unchecked Sendable {
     #endif
 
     @ObservationIgnored let session = AVCaptureSession()
+    /// The viewfinder's picture, for `CameraPreview`. Main thread only.
+    @ObservationIgnored let previewLayer = AVCaptureVideoPreviewLayer()
     @ObservationIgnored private let photoOutput = AVCapturePhotoOutput()
     @ObservationIgnored private let sessionQueue = DispatchQueue(label: "tabor.camera.session")
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var configured = false
     /// CATCH is on screen and wants the camera; recovery only restarts it then. Guarded by `lock`.
     @ObservationIgnored private var _wantsRunning = false
-    private var wantsRunning: Bool { lock.withLock { _wantsRunning } }
+    var wantsRunning: Bool { lock.withLock { _wantsRunning } }
     /// Goes up on every start and stop, so a start that a stop overtook can tell. Guarded by `lock`.
     @ObservationIgnored private var _turn = 0
     @ObservationIgnored private let log = Logger(subsystem: "com.filipmanikowski.tabor", category: "camera")
@@ -101,6 +103,11 @@ final class CameraModel: NSObject, @unchecked Sendable {
 
     override init() {
         super.init()
+        // Hooked up here, while the session is still empty. Hooking a new layer to a running
+        // session made the main thread wait on the camera's own queue: up to 9 s as CATCH
+        // opened, and iOS killed the app once (2026-12-01).
+        previewLayer.session = session
+        previewLayer.videoGravity = .resizeAspectFill
         observeSession()
     }
 
@@ -277,7 +284,14 @@ final class CameraModel: NSObject, @unchecked Sendable {
             Task { @MainActor in self.status = .interrupted }
         }
         center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
-            guard let self, wantsRunning else { return self?.trace("interruption ended while let go") ?? () }
+            guard let self else { return }
+            guard wantsRunning else {
+                // Left on CATCH when the app went away, iOS paused the camera rather than CATCH
+                // stopping it, and it carries on by itself once back: behind BOOK, say, if a
+                // widget opened the app there.
+                trace("interruption ended while let go")
+                return sessionQueue.async { if !self.wantsRunning { self.session.stopRunning() } }
+            }
             record("interruption ended")
             sessionQueue.async {
                 guard self.wantsRunning else { return }
@@ -612,7 +626,8 @@ extension CameraModel: AVCapturePhotoCaptureDelegate {
 // MARK: - Preview
 
 struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
+    /// `CameraModel.previewLayer`: one layer, hooked to the session once, moved into each new view.
+    let layer: AVCaptureVideoPreviewLayer
     /// The tap in the view's own points, and the same spot as a device point for focusing.
     var onTap: ((_ point: CGPoint, _ devicePoint: CGPoint) -> Void)? = nil
     /// Frames are reaching the screen, or stopped (and false once the view goes): the session
@@ -620,11 +635,19 @@ struct CameraPreview: UIViewRepresentable {
     var onPreviewing: ((Bool) -> Void)? = nil
 
     final class PreviewView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        var previewLayer: AVCaptureVideoPreviewLayer!
         var onTap: ((CGPoint, CGPoint) -> Void)?
         var onPreviewing: ((Bool) -> Void)?
         var previewingWatch: NSKeyValueObservation?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard previewLayer.superlayer === layer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.frame = bounds
+            CATransaction.commit()
+        }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
             let p = g.location(in: self)
@@ -634,13 +657,13 @@ struct CameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PreviewView {
         let v = PreviewView()
-        v.previewLayer.session = session
-        v.previewLayer.videoGravity = .resizeAspectFill
+        v.previewLayer = layer
+        v.layer.addSublayer(layer)
         v.backgroundColor = .black
         v.addGestureRecognizer(UITapGestureRecognizer(target: v, action: #selector(PreviewView.tapped)))
         v.onPreviewing = onPreviewing
         if onPreviewing != nil {
-            v.previewingWatch = v.previewLayer.observe(\.isPreviewing, options: [.initial, .new]) { [weak v] layer, _ in
+            v.previewingWatch = layer.observe(\.isPreviewing, options: [.initial, .new]) { [weak v] layer, _ in
                 let on = layer.isPreviewing
                 DispatchQueue.main.async { v?.onPreviewing?(on) }
             }
@@ -655,7 +678,8 @@ struct CameraPreview: UIViewRepresentable {
 
     static func dismantleUIView(_ v: PreviewView, coordinator: ()) {
         v.previewingWatch = nil
-        v.onPreviewing?(false)
+        // A newer view may have the layer already; its picture hasn't gone.
+        if v.previewLayer.superlayer === v.layer { v.onPreviewing?(false) }
     }
 }
 
