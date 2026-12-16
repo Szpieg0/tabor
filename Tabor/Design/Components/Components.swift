@@ -30,40 +30,7 @@ struct CatchPhoto: View {
     }
 }
 
-// MARK: - Sticker
-
-/// White die-cut sticker: photo well + number row. Sizes follow the design's three uses.
-struct Sticker<Trailing: View>: View {
-    let number: Int
-    let photo: String?
-    var photoHeight: CGFloat = 70
-    var radius: CGFloat = 11
-    var innerRadius: CGFloat = 7
-    var padding = EdgeInsets(top: 5, leading: 5, bottom: 7, trailing: 5)
-    var numberSize: CGFloat = 13.5
-    var shadow: (radius: CGFloat, y: CGFloat, opacity: Double) = (18, 8, 0.5)
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        VStack(spacing: 0) {
-            CatchPhoto(file: photo, maxPixel: Int(photoHeight * 6))
-                .frame(height: photoHeight)
-                .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
-            HStack {
-                Text(FleetNumber.label(number))
-                    .font(TaborFont.mono(numberSize, 700))
-                    .foregroundStyle(Palette.stickerInk)
-                Spacer(minLength: 2)
-                trailing()
-            }
-            .padding(.top, 5)
-            .padding(.horizontal, 2)
-        }
-        .padding(padding)
-        .background(Palette.paper, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius / 2, y: shadow.y)
-    }
-}
+// MARK: - Empty slot & gloss
 
 /// A sticker-book placeholder: dashed outline where the sticker will go, number printed faintly.
 struct EmptySlot: View {
@@ -97,6 +64,11 @@ struct GlossSweep: UIViewRepresentable {
             didSet { if sweeping != oldValue { restart() } }
         }
 
+        /// The band's centre, updated dynamically as the sticker sizes.
+        private var sweepFrom: CGFloat = -49
+        private var sweepTo: CGFloat = 259
+        private var lastBoundsSize: CGSize = .zero
+
         override init(frame: CGRect) {
             super.init(frame: frame)
             isUserInteractionEnabled = false
@@ -107,7 +79,7 @@ struct GlossSweep: UIViewRepresentable {
             band.startPoint = CGPoint(x: 0, y: 0.5)
             band.endPoint = CGPoint(x: 1, y: 0.5)
             band.bounds = CGRect(x: 0, y: 0, width: 70, height: 240)
-            band.position = CGPoint(x: Self.from, y: 80)
+            band.position = CGPoint(x: sweepFrom, y: 80)
             band.transform = CATransform3DMakeRotation(18 * .pi / 180, 0, 0, 1)
             band.isHidden = true
             layer.addSublayer(band)
@@ -118,8 +90,22 @@ struct GlossSweep: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
-        /// The band's centre, from off the left edge to off the right.
-        private static let from: CGFloat = -49, to: CGFloat = 259
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.size != .zero, bounds.size != lastBoundsSize else { return }
+            lastBoundsSize = bounds.size
+            let bandWidth = max(70, bounds.width * 0.25)
+            let bandHeight = max(240, bounds.height * 1.6)
+            let margin = max(49, bandWidth * 0.6 + bounds.height * 0.18)
+            sweepFrom = -margin
+            sweepTo = max(bounds.width + margin, 259)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            band.bounds = CGRect(x: 0, y: 0, width: bandWidth, height: bandHeight)
+            band.position = CGPoint(x: sweepFrom, y: bounds.midY)
+            CATransaction.commit()
+            restart()
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -135,7 +121,7 @@ struct GlossSweep: UIViewRepresentable {
             CATransaction.commit()
             guard on else { return }
             let sweep = CAKeyframeAnimation(keyPath: "position.x")
-            sweep.values = [Self.from, Self.to, Self.to]
+            sweep.values = [sweepFrom, sweepTo, sweepTo]
             sweep.keyTimes = [0, 0.55, 1]
             sweep.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .linear)]
             sweep.duration = 4.2
@@ -194,6 +180,14 @@ struct StatTile: View {
     var stretch = false
 
     var body: some View {
+        content
+            .padding(.vertical, 12)
+            .padding(.horizontal, 13)
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.hairline))
+    }
+
+    var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             Mono(label, size: 10, spacing: 0.12)
             Text(value)
@@ -213,10 +207,6 @@ struct StatTile: View {
         // minWidth 0: a value or caption a hair too wide for its share ("siedzących: 25—29" on
         // a 390 pt phone) would otherwise widen the tile and the row past the screen (#55).
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: stretch ? .infinity : nil, alignment: .topLeading)
-        .padding(.vertical, 12)
-        .padding(.horizontal, 13)
-        .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.hairline))
     }
 }
 
@@ -228,6 +218,71 @@ struct KindTag: View {
             .padding(.vertical, 3)
             .padding(.horizontal, 7)
             .background(Palette.track, in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+extension View {
+    /// Liquid Glass pill or custom shape for floating controls; falls back to a flat dark fill over
+    /// the camera in Low Power Mode to avoid per-frame video blur.
+    func controlGlass<S: Shape>(_ shape: S = Capsule(), tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(ControlGlass(shape: shape, tint: tint, interactive: interactive))
+    }
+}
+
+private struct ControlGlass<S: Shape>: ViewModifier {
+    let shape: S
+    let tint: Color?
+    let interactive: Bool
+    @Environment(\.overCamera) private var overCamera
+    @Environment(\.lowPower) private var lowPower
+    @Environment(\.self) private var env
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            if overCamera && lowPower {
+                let translucent = tint.map { $0.resolve(in: env).opacity < 1 } ?? true
+                content
+                    .background(tint ?? Color(hex: 0x0A0C0E, opacity: 0.6), in: shape)
+                    .overlay(shape.stroke(Color.white.opacity(translucent ? 0.1 : 0), lineWidth: 1))
+                    .environment(\.colorScheme, .dark)
+            } else {
+                content.glassEffect(glassStyle, in: shape)
+            }
+        } else if let tint {
+            let translucent = tint.resolve(in: env).opacity < 1
+            content
+                .background(tint, in: shape)
+                .overlay(shape.stroke(Color.white.opacity(translucent ? 0.1 : 0), lineWidth: 1))
+                .environment(\.colorScheme, .dark)
+        } else {
+            content.glass(shape)
+        }
+    }
+
+    @available(iOS 26, *)
+    private var glassStyle: Glass {
+        var style: Glass = .regular
+        if let tint { style = style.tint(tint) }
+        if interactive { style = style.interactive() }
+        return style
+    }
+}
+
+struct BookBackButton: View {
+    let title: String
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        Button { _ = router.bookPath.popLast() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.backward").fontWeight(.semibold)
+                Text(title).lineLimit(1)
+            }
+            .font(.body)
+            .foregroundStyle(Palette.ink)
+            .hitArea(top: 11, bottom: 11, sides: 8)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -291,6 +346,92 @@ struct SectionLabel: View {
     }
 }
 
+/// Section header in sentence-case Space Grotesk, with optional subtitle and trailing accessory.
+struct SectionHeading<Trailing: View>: View {
+    let title: Text
+    var subtitle: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(_ key: LocalizedStringKey, subtitle: String? = nil, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.title = Text(key)
+        self.subtitle = subtitle
+        self.trailing = trailing
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ string: S, subtitle: String? = nil, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.title = Text(string)
+        self.subtitle = subtitle
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                title
+                    .font(TaborFont.grotesk(18, 650))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(TaborFont.grotesk(12.5))
+                        .foregroundStyle(Palette.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+    }
+}
+
+extension SectionHeading where Trailing == EmptyView {
+    init(_ key: LocalizedStringKey, subtitle: String? = nil) {
+        self.init(key, subtitle: subtitle) { EmptyView() }
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ string: S, subtitle: String? = nil) {
+        self.init(string, subtitle: subtitle) { EmptyView() }
+    }
+}
+
+/// Trailing accent action paired with `SectionHeading` (e.g. "All stats ›").
+struct SectionChevronLink: View {
+    let title: Text
+    var color: Color = Palette.yellow
+    let action: () -> Void
+
+    init(_ key: LocalizedStringKey, color: Color = Palette.yellow, action: @escaping () -> Void) {
+        self.title = Text(key)
+        self.color = color
+        self.action = action
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ string: S, color: Color = Palette.yellow, action: @escaping () -> Void) {
+        self.title = Text(string)
+        self.color = color
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                title
+                Image(systemName: "chevron.forward").font(.caption.bold())
+            }
+            .font(.subheadline)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+            .hitArea(top: 10, bottom: 10, sides: 4)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct ScreenTitle: View {
     let text: String
     var size: CGFloat = 27
@@ -301,12 +442,6 @@ struct ScreenTitle: View {
             .em(-0.03, size: size)
             .foregroundStyle(Palette.ink)
             .lineLimit(2)
-    }
-}
-
-extension Sticker where Trailing == EmptyView {
-    init(number: Int, photo: String?, photoHeight: CGFloat = 70) {
-        self.init(number: number, photo: photo, photoHeight: photoHeight) { EmptyView() }
     }
 }
 

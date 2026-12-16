@@ -103,6 +103,9 @@ private func sampleModel() -> VehicleModel {
     #expect(NumberExtractor.digitTokens("2022/6").map(\.value) == [2022])
     #expect(NumberExtractor.digitTokens("180/6").isEmpty)
     #expect(NumberExtractor.digitTokens("6/2022").isEmpty)
+    // A speck after #4234 read as a full stop, and a small 1034 behind it led instead.
+    #expect(NumberExtractor.digitTokens("4234.").map(\.value) == [4234])
+    #expect(NumberExtractor.digitTokens("12.12.2026. 160. 20:15.").isEmpty)
     // A plate's digits read apart from "WGM" (TestFlight: "WGM 02115" offered tram 2115).
     #expect(NumberExtractor.digitTokens("02115").isEmpty)
 }
@@ -190,6 +193,19 @@ private func sampleModel() -> VehicleModel {
     // On its own, a 3-digit fleet number still reads.
     #expect(NumberExtractor.best(in: [TextObservation(text: "503", confidence: 1, height: 0.03)],
                                  mode: .auto, catalog: catalog) == 503)
+}
+
+@Test func aSignOnItsSideIsNotTheFleetNumber() {
+    // The parade of 2026-12-12: the "160 lat" disc over #838, and #160 is a SAN H100B.
+    let disc = TextObservation(text: "160 g", confidence: 1, height: 0.067, sideways: true)
+    let number = TextObservation(text: "838", confidence: 1, height: 0.033)
+    #expect(NumberExtractor.best(in: [disc, number], mode: .auto, catalog: catalog) == 838)
+    // A photo that came in turned: everything is sideways, and the number still reads.
+    let turned = TextObservation(text: "4234", confidence: 1, height: 0.04, sideways: true)
+    #expect(NumberExtractor.best(in: [turned], mode: .auto, catalog: catalog) == 4234)
+    // An upright stranger isn't a reason to drop it.
+    let stranger = TextObservation(text: "7341", confidence: 1, height: 0.03)
+    #expect(NumberExtractor.best(in: [turned, stranger], mode: .auto, catalog: catalog) == 4234)
 }
 
 @Test func certainModelLeadsOverABusOrTram() {
@@ -304,6 +320,33 @@ private func sampleModel() -> VehicleModel {
     }
 }
 
+@Test func guestTramsAreVintageAndSayWhereTheyreFrom() {
+    // Lent by other cities for 2026, on line M on 5–6 Dec and in the 12 Dec parade.
+    let bergmann = catalog.match(number: 266, kind: .tram).suggested
+    #expect(bergmann?.name == "Gdańsk Bergmann" && bergmann?.tier == .vintage && bergmann?.regular == false)
+    #expect(bergmann?.guest(of: 266)?.home == "Gdańsk" && bergmann?.allGuests == true)
+    #expect(bergmann?.batch(containing: 266)?.placeDisplay == "GAIT")
+    #expect(bergmann?.whereToFind?.contains("ON LOAN FROM GDAŃSK") == true)
+    // Lent until the end of the year.
+    #expect(bergmann?.leaving(of: 266) == "2026-12-31")
+    #expect(catalog.match(number: 2513, kind: .tram).suggested?.id == "tram-duwag-gt6")
+    // Kraków's S2D has no motor: a Warsaw 4Nj pulls it.
+    let s2d = catalog.match(number: 506, kind: .tram).suggested
+    #expect(s2d?.isTrailer(506) == true && s2d?.guest(of: 506)?.homePl == "Krakowa")
+    #expect(catalog.model(id: "tram-konstal-4n")?.pullsTrailers(838) == true)
+    // Wrocław's 105Na joins Warsaw's own vintage 105Nas, which still run on the tourist lines.
+    let na = catalog.match(number: 2558, kind: .tram).suggested
+    #expect(na?.id == "tram-konstal-105n-vintage" && na?.guest(of: 2558)?.home == "Wrocław")
+    #expect(na?.guest(of: 1000) == nil && na?.allGuests == false)
+    #expect(na?.whereToFind?.contains("TOURIST LINES T & 36") == true)
+    // Gone home: still in the book, saying so.
+    let gone = VehicleModel(id: "g", name: "Düwag GT6", make: "Düwag", kind: .tram, operators: ["MPK Poznań"],
+                            fleet: 1, firstYear: 1957, lastYear: 1957,
+                            batches: [Batch(year: 1957, depotCode: "", depotName: "", operator: "MPK Poznań", numbers: [2513])],
+                            vintage: true, guests: ["2513": Guest(home: "Poznań", homePl: "Poznania", gone: "2026-12-13")])
+    #expect(gone.whereToFind?.contains("BACK TO POZNAŃ") == true && gone.guest(of: 2513)?.tag == "BACK TO POZNAŃ")
+}
+
 @Test func worksCarsAreTheirOwnTierOutsideTheFleet() {
     // TW's overhead-line measurement car: a 13N, in neither of ZTM's lists.
     let m = catalog.match(number: 388, kind: .tram).suggested
@@ -393,6 +436,12 @@ private func sampleModel() -> VehicleModel {
     // Top to the right: the other way round.
     let right = Viewfinder.region(of: frame, in: view, imageSize: image, angle: 180)!
     #expect(abs(right.minX - (1 - shown.maxY)) < 1e-9 && abs(right.minY - shown.minX) < 1e-9)
+    #expect(abs(right.width - shown.height) < 1e-9 && abs(right.height - shown.width) < 1e-9)
+    // Upside down: the photo stays portrait, turned half round.
+    let upright = CGSize(width: 3024, height: 4032)
+    let down = Viewfinder.region(of: frame, in: view, imageSize: upright, angle: 270)!
+    #expect(abs(down.minX - (1 - shown.maxX)) < 1e-9 && abs(down.minY - (1 - shown.maxY)) < 1e-9)
+    #expect(abs(down.width - shown.width) < 1e-9 && abs(down.height - shown.height) < 1e-9)
     // Upright is untouched.
     #expect(Viewfinder.region(of: frame, in: view, imageSize: CGSize(width: 3024, height: 4032), angle: 90) == shown)
 }
@@ -457,7 +506,8 @@ private func badge(_ id: String, _ sightings: [SightingRecord]) -> Achievement {
 }
 
 @Test func legendaryBadgeNeedsOneOfEach() {
-    let legendary = catalog.models.filter { $0.tier == .legendary }
+    // A model with nothing left in service no longer counts, as in `tierSet`.
+    let legendary = catalog.models.filter { $0.tier == .legendary && !$0.retiredOut }
     #expect(legendary.count >= 5)
     let all = legendary.map { SightingRecord(number: $0.numbers[0], modelId: $0.id, date: .now) }
     #expect(badge("legendary-all", all).earned)
@@ -1594,9 +1644,10 @@ private func drive(from lon0: Double, step: Double, fixes: Int, lat: Double = ro
     #expect(e18.livery(of: 5869) == nil)
     // The hand-kept LIVERIES sit on vehicles the book has: a car off the city's list for a
     // workshop visit doesn't emit its entry, so the check goes through the models' numbers.
-    // #8398, retired, was never grey.
+    // #8398, retired, was never grey. The rest were scrapped in Nov 2026 and leave once the
+    // city drops them, so only the ones still in service are checked.
     let hybrid = catalog.model(id: "bus-solaris-urbino-18h")
-    #expect(hybrid.map { m in !m.numbersInService.isEmpty && m.numbersInService.allSatisfy { m.livery(of: $0) == .greyRed } } == true)
+    #expect(hybrid.map { m in m.numbersInService.allSatisfy { m.livery(of: $0) == .greyRed } } == true)
     #expect(catalog.model(id: "bus-autosan-m18lf")?.livery(of: 7890) == .autosanPrototype
             || !catalog.model(id: "bus-autosan-m18lf")!.numbers.contains(7890))
     #expect(catalog.model(id: "bus-autosan-m18lf")?.livery(of: 7800) == nil)

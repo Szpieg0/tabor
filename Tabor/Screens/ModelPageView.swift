@@ -19,14 +19,12 @@ struct ModelPageView: View {
     /// bigger the book got.
     @Query private var sightings: [Sighting]
     @State private var sort: StickerSort = .number
-    @AppStorage(DebugRecord.enabledKey) private var debugMode = false
     @AppStorage("huntTargets") private var huntTargets = HuntTargets()
     @AppStorage("huntFilter") private var huntFilter: HuntFilter = .uncaught
-    /// Debug: the vehicle picked for deletion, waiting for confirmation.
+    /// The vehicle picked for deletion, waiting for confirmation.
     @State private var deleting: Int?
     /// The sticker just stuck in, bouncing once it's scrolled into view.
     @State private var landed: Int?
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(Router.self) private var router
     /// Beside the index on a wide screen, where there's nothing to go back to.
@@ -51,8 +49,7 @@ struct ModelPageView: View {
         VStack(alignment: .leading, spacing: 0) {
             TopBar {
                 if !wide {
-                    Button { dismiss() } label: { Mono("← BACK", size: 12, spacing: 0.16) }
-                        .buttonStyle(.plain)
+                    BookBackButton(title: String(localized: "BACK").sentenceCased)
                 }
             } trailing: { EmptyView() }
             ScreenTitle(text: String(localized: "Model not in the fleet data"))
@@ -79,19 +76,31 @@ struct ModelPageView: View {
         return VStack(alignment: .leading, spacing: 0) {
             TopBar {
                 if !wide {
-                    Button { dismiss() } label: { Mono("← ALL MODELS", size: 12, spacing: 0.16) }
-                        .buttonStyle(.plain)
+                    BookBackButton(title: String(localized: "All models"))
                 }
             } trailing: {
-                HStack(spacing: 14) {
-                    StarButton(modelId: model.id, chip: false)
+                HStack(spacing: 8) {
+                    StarButton(modelId: model.id, chip: false, glass: true)
                     Button {
                         Haptics.shared.tick()
                         withAnimation(.snappy) { sort = sort == .number ? .date : .number }
                     } label: {
-                        Mono("SORT: \(sort.name)", size: 12)
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(sort.name.sentenceCased)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .foregroundStyle(sort == .number ? Palette.ink : Palette.yellow)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .controlGlass(Capsule(), tint: sort == .date ? Palette.yellow.opacity(0.14) : nil, interactive: true)
+                        .hitArea(top: 4, bottom: 4, sides: 4)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "SORT: \(sort.name)"))
                 }
             }
 
@@ -99,9 +108,12 @@ struct ModelPageView: View {
             // the full width instead of wrapping and truncating next to the pill.
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 7) {
-                    KindTag(kind: model.kind)
+                    Image(systemName: model.kind == .bus ? "bus.fill" : "tram.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.sub)
+                        .accessibilityLabel(model.kind.name)
                     TierPill(tier: model.tier, fleet: model.fleet)
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 6)
                     if !model.retiredOut, counted < model.inService {
                         showOnMapButton(model, haveSome: !owned.isEmpty)
                     }
@@ -141,10 +153,11 @@ struct ModelPageView: View {
             if let going = leavingLine(model) {
                 DepartureInfoButton(info: going.info) {
                     Mono(text: Text(going.text) + Text(verbatim: " ") + Text(Image(systemName: "info.circle")),
-                         size: 10.5, weight: 400, spacing: 0.1, color: model.tier.color)
+                         size: 10.5, weight: 400, spacing: 0.1, color: Palette.hiVis)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .hitArea(top: 8, bottom: 8, sides: 6)
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, -6)
@@ -165,26 +178,19 @@ struct ModelPageView: View {
                     // the nested grids guessed their heights, and a sticker redrawn mid-way (its bounce)
                     // threw the page back up or to the bottom (TestFlight, 123N #2158).
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        // At the top of the scroll rather than above it, so the stickers keep the room.
-                        // Starts below the soft top edge, which should only fade what's scrolled up.
+                        // Starts below the soft top edge so the first hairline and specs never open faded.
                         if let spread = model.spread {
                             specsRow(spread, kind: model.kind)
-                                .padding(.top, Self.softEdge)
-                                .padding(.bottom, 16)
                         }
                         // Today's fleet, batch by batch: a batch that has all left is only in RETIRED.
                         let shown = model.batches.enumerated().filter { !model.inService($0.element).isEmpty }
                         ForEach(shown, id: \.offset) { i, batch in
                             let numbers = model.inService(batch)
+                            let hasAbove = i != shown.first?.offset || model.spread != nil
+                            sectionDivider(top: hasAbove ? 16 : 0)
                             batchHeader(batch, numbers: numbers, have: numbers.filter { ownedByNumber[$0] != nil }.count,
                                         trial: model.trialDisplay, drive: model.drive(of: batch))
-                                // The first one clears the soft top edge itself when there's no specs
-                                // row above it (works cars, older vintage): otherwise it starts faded.
-                                .padding(.top, i == shown.first?.offset ? (model.spread == nil ? Self.softEdge : 6) : 18)
                                 .padding(.bottom, 10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1) }
-                                .padding(.top, i == shown.first?.offset ? 0 : 14)
                             stickerRows(ordered(numbers, owned: ownedByNumber), grid: i) { n in
                                 if let v = ownedByNumber[n] {
                                     sticker(n, model: model, timesSeen: v.timesSeen, pictures: pictures)
@@ -199,26 +205,29 @@ struct ModelPageView: View {
                             }
                         }
                         if !model.retired.isEmpty {
+                            let hasAbove = !shown.isEmpty || model.spread != nil
+                            sectionDivider(top: hasAbove ? 16 : 0)
                             // Uncaught retired vehicles stay hidden: slots you could never fill.
                             DepartureInfoButton(info: DepartureInfo.retiredSection(model)) {
                                 retiredHeader(count: model.retired.count, have: retiredCaught.count)
                             }
-                                .padding(.top, shown.isEmpty ? (model.spread == nil ? Self.softEdge : 6) : 32)
-                                .padding(.bottom, retiredCaught.isEmpty ? 0 : 10)
+                            .padding(.bottom, retiredCaught.isEmpty ? 0 : 10)
                             stickerRows(ordered(retiredCaught, owned: ownedByNumber), grid: Self.retiredGrid) { n in
                                 sticker(n, model: model, timesSeen: ownedByNumber[n]?.timesSeen ?? 1, pictures: pictures)
                             }
                         }
                         let strays = owned.filter { v in !model.numbers.contains(v.number) }
                         if !strays.isEmpty {
-                            Mono("NOT IN ZTM DATABASE · ADDED BY YOU", size: 10, spacing: 0.14, color: Palette.faint)
-                                .padding(.top, 32)
+                            let hasAbove = !shown.isEmpty || !model.retired.isEmpty || model.spread != nil
+                            sectionDivider(top: hasAbove ? 16 : 0)
+                            Mono("NOT IN ZTM DATABASE · ADDED BY YOU", size: 10.5, spacing: 0.06, color: Palette.sub)
                                 .padding(.bottom, 10)
                             stickerRows(strays.map(\.number), grid: Self.strays) { n in
                                 sticker(n, model: model, timesSeen: ownedByNumber[n]?.timesSeen ?? 1, pictures: pictures)
                             }
                         }
                     }
+                    .padding(.top, Self.softEdge)
                     .padding(.horizontal, 22)
                     .padding(.bottom, 24)
                     .fitScrollWidth()
@@ -255,16 +264,13 @@ struct ModelPageView: View {
         }
     }
 
-    /// Debug only: long-press a caught sticker to take it out of the book.
-    @ViewBuilder
-    private func debugMenu(_ number: Int) -> some View {
-        if debugMode {
-            Button("Delete from book", systemImage: "trash", role: .destructive) {
-                // Let the menu finish closing, or the dialog has nothing to present from.
-                Task {
-                    try? await Task.sleep(for: .milliseconds(350))
-                    deleting = number
-                }
+    /// Long-press a caught sticker to take it out of the book.
+    private func deleteButton(_ number: Int) -> some View {
+        Button("Delete from book", systemImage: "trash", role: .destructive) {
+            // Let the menu finish closing, or the dialog has nothing to present from.
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                deleting = number
             }
         }
     }
@@ -306,7 +312,7 @@ struct ModelPageView: View {
     }
 
     private func sticker(_ n: Int, model: VehicleModel, timesSeen: Int, pictures: VehicleSightings) -> some View {
-        // A button, not a NavigationLink: a link steals the long press the debug delete menu needs.
+        // A button, not a NavigationLink: a link steals the long press the delete menu needs.
         Button { router.bookPath.append(.vehicle(modelId: model.id, number: n)) } label: {
             DieCut(number: n, sticker: pictures.sticker(number: n, modelId: model.id),
                    photo: pictures.photo(number: n, modelId: model.id), maxPixel: ThumbStore.page,
@@ -325,7 +331,7 @@ struct ModelPageView: View {
             .scaleEffect(landed == n ? 1.12 : 1)
         }
         .buttonStyle(StickerPressStyle(tilt: stickerTilt(n)))
-        .contextMenu { debugMenu(n) }
+        .contextMenu { deleteButton(n) }
     }
 
     /// The row a caught number's sticker is in, laid out as the page draws it.
@@ -344,30 +350,31 @@ struct ModelPageView: View {
             .map { Row(grid: Self.strays, index: $0 / Self.columns) }
     }
 
-    /// Length, drive and room, from the city's open data; each tile only if it's known. A model
+    /// Length, drive and room, from the city's open data; each column only if it's known. A model
     /// the city lists under several types shows each drive and the range of the rest.
     private func specsRow(_ s: SpecsSpread, kind: VehicleKind) -> some View {
         let drives = s.drives.isEmpty && kind == .tram ? [ModelSpecs.Drive.electric] : s.drives
         let airCon: String? = switch s.airCon {
-        case .all: String(localized: "Air-conditioned")
-        case .none: String(localized: "No air-con")
-        case .some: String(localized: "Some air-conditioned")
+        case .all?: String(localized: "Air-conditioned")
+        case .none?: String(localized: "No air-con")
+        case .some?: String(localized: "Some air-conditioned")
         case nil: nil
         }
         let metres = FloatingPointFormatStyle<Double>(locale: .app).precision(.fractionLength(0...1))
-        return HStack(spacing: 9) {
+        return HStack(alignment: .top, spacing: 12) {
             if let m = s.metres {
-                StatTile(label: String(localized: "LENGTH"), value: "\(span(m) { $0.formatted(metres) }) M",
-                         valueSize: 17, caption: s.floor?.name, stretch: true)
+                StatTile(label: String(localized: "LENGTH"), value: "\(span(m) { $0.formatted(metres) }) m",
+                         valueSize: 17, caption: s.floor?.name, stretch: true).content
             }
             if !drives.isEmpty {
                 // One drive a line: "ELECTRIC / DIESEL" on one would shrink to fit a third of the screen.
-                StatTile(label: String(localized: "DRIVE"), value: drives.map(\.name).joined(separator: " /\n"),
-                         valueSize: 17, valueLines: drives.count, caption: airCon, stretch: true)
+                let labels = drives.map { $0 == .cng || $0 == .lng ? $0.name : $0.name.sentenceCased }
+                StatTile(label: String(localized: "DRIVE"), value: labels.joined(separator: "\n"),
+                         valueSize: 17, valueLines: drives.count, caption: airCon, stretch: true).content
             }
             if let places = s.places {
                 StatTile(label: String(localized: "PASSENGERS"), value: span(places) { "\($0)" }, valueSize: 17,
-                         caption: s.seats.map { String(localized: "\(span($0) { "\($0)" }) seated") }, stretch: true)
+                         caption: s.seats.map { String(localized: "\(span($0) { "\($0)" }) seated") }, stretch: true).content
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -394,6 +401,14 @@ struct ModelPageView: View {
             .em(-0.03, size: size)
     }
 
+    private func sectionDivider(top: CGFloat) -> some View {
+        Rectangle()
+            .fill(Palette.hairline)
+            .frame(height: 1)
+            .padding(.top, top)
+            .padding(.bottom, 13)
+    }
+
     /// "2022 BATCH · R-3 MOKOTÓW · 4209—4282" with how much of it you have; green once complete.
     /// The drive goes after the year when the model has more than one.
     /// `numbers`: the batch's vehicles still in service.
@@ -402,7 +417,7 @@ struct ModelPageView: View {
         let done = have == numbers.count
         return HStack(spacing: 8) {
             Mono([year, drive?.name ?? "", b.placeDisplay, NumberSpan.display(numbers)].filter { !$0.isEmpty }.joined(separator: " · "),
-                 size: 10, spacing: 0.14, color: Palette.dim)
+                 size: 10.5, spacing: 0.06, color: Palette.sub)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Spacer(minLength: 0)
@@ -411,8 +426,8 @@ struct ModelPageView: View {
                     .font(.system(size: 9, weight: .heavy))
                     .foregroundStyle(Palette.green)
             }
-            Mono("\(have)/\(numbers.count)", size: 10, weight: done ? 700 : 400, spacing: 0.06,
-                 color: done ? Palette.green : have > 0 ? Palette.sub : Palette.faint)
+            Mono("\(have)/\(numbers.count)", size: 10.5, weight: done ? 700 : 500, spacing: 0.04,
+                 color: done ? Palette.green : have > 0 ? Palette.sub : Palette.dim)
                 .fixedSize()
         }
     }
@@ -420,19 +435,19 @@ struct ModelPageView: View {
     /// "RETIRED · LEFT WARSAW" with how many of them you caught before they went.
     private func retiredHeader(count: Int, have: Int) -> some View {
         HStack(spacing: 8) {
-            Mono("RETIRED · LEFT WARSAW", size: 10, spacing: 0.14, color: Palette.dim)
+            Mono("RETIRED · LEFT WARSAW", size: 10.5, spacing: 0.06, color: Palette.sub)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Image(systemName: "info.circle")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Palette.dim)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Palette.sub)
             Spacer(minLength: 0)
-            Mono("\(have)/\(count)", size: 10, spacing: 0.06, color: have > 0 ? Palette.sub : Palette.faint)
+            Mono("\(have)/\(count)", size: 10.5, weight: have > 0 ? 500 : 400, spacing: 0.04,
+                 color: have > 0 ? Palette.sub : Palette.dim)
                 .fixedSize()
         }
-        .padding(.top, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1) }
+        .hitArea(top: 10, bottom: 10, sides: 4)
     }
 
     /// "54 LEAVING WARSAW ON 30 NOV", or "17 ON THEIR LAST RUNS · LEAVING WARSAW SOON" once the
@@ -458,15 +473,17 @@ struct ModelPageView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 10, weight: .bold))
-                Mono("SHOW ON MAP", size: 10.5, weight: 600, spacing: 0.1, color: Palette.radar)
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Show on map")
+                    .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundStyle(Palette.radar)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 9)
-            .background(Palette.radar.opacity(0.12), in: Capsule())
-            .overlay(Capsule().stroke(Palette.radar.opacity(0.4)))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .controlGlass(Capsule(), tint: Palette.radar.opacity(0.16), interactive: true)
+            .hitArea(top: 7, bottom: 7, sides: 4)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Show on the HUNT map")

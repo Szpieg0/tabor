@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftData
 import SwiftUI
 
@@ -14,6 +15,7 @@ struct RevealView: View {
     @AppStorage("saveToGallery") private var saveToGallery = true
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.lowPower) private var lowPower
     @Environment(Router.self) private var router
     /// Measured here: a full-screen cover is laid out on its own.
     @State private var wide = false
@@ -21,6 +23,7 @@ struct RevealView: View {
 
     /// Photo shown, waiting for the cut-out / build-up.
     @State private var developing = true
+    @State private var pulse = false
     /// The sticker has landed.
     @State private var landed = false
     @State private var charge = 0.0
@@ -32,7 +35,6 @@ struct RevealView: View {
     @State private var recutting = false
     @State private var recuts = 0
     @State private var editing = false
-    @State private var holdProgress = 0.0
     @State private var holding = false
     @State private var sticking = false
     /// Stuck in, though still on its way down: a second tap in that moment (easy on a burst's
@@ -46,9 +48,9 @@ struct RevealView: View {
     @State private var photoNumbers: [Int] = []
     /// The whole read, for other vehicles in the photo.
     @State private var photoReport: TextReader.Report?
-    /// Other vehicles' stickers, cut as soon as they're offered, by number. A number that
-    /// turns out to be painted on the caught vehicle is in `misreads` instead.
-    @State private var alsoStickers: [Int: Data] = [:]
+    /// Other vehicles' stickers and 90 px chip thumbnails, cut as soon as they're offered.
+    /// A number that turns out to be painted on the caught vehicle is in `misreads` instead.
+    @State private var alsoStickers: [Int: (png: Data, thumb: UIImage)] = [:]
     @State private var misreads: Set<Int> = []
     @State private var missingInsets = EdgeInsets()
     @State private var cropping = false
@@ -74,13 +76,7 @@ struct RevealView: View {
     private static let shotDate: DateFormatter = {
         let f = DateFormatter()
         f.locale = .app
-        f.setLocalizedDateFormatFromTemplate("dMMM")
-        return f
-    }()
-
-    private static let shotYear: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy"
+        f.setLocalizedDateFormatFromTemplate("dMMMy")
         return f
     }()
 
@@ -124,15 +120,39 @@ struct RevealView: View {
         let header = VStack(alignment: .leading, spacing: 7) {
             Mono(newForm && landed ? String(localized: "NEW EDITION · SIGHTING #\((existing?.timesSeen ?? 0) + 1)")
                  : kicker(isNewVehicle: isNewVehicle, isNewModel: isNewModel, modelOwned: modelOwned, added: added, existing: existing),
-                 size: 12, spacing: 0.16, color: accent)
+                 size: 12, weight: 600, spacing: 0.08, color: accent)
             Text(model.map { m in number.map(m.name(of:)) ?? m.name } ?? (number == nil ? String(localized: "What did you catch?")
                 : choices.isEmpty ? String(localized: "Which model is it?") : String(localized: "Which one is it?")))
-                .font(TaborFont.grotesk(30, 700))
-                .em(-0.03, size: 30)
+                .font(TaborFont.grotesk(27, 700))
+                .em(-0.03, size: 27)
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
-            if let line = draft.line?.nonEmpty {
-                Mono("LINE \(line.uppercased())", size: 11, weight: 600, spacing: 0.12, color: Palette.sub)
+            if let model, let number {
+                let batch = model.batch(containing: number)
+                let place = [batch?.placeDisplay.nonEmpty, batch?.year.map(String.init)].compactMap { $0 }
+                HStack(spacing: 8) {
+                    if let line = draft.line?.nonEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.kind == .bus ? "bus.fill" : "tram.fill")
+                                .font(.system(size: 11))
+                            Text(line.uppercased())
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .fixedSize()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("LINE \(line.uppercased())"))
+                    }
+                    Text(place.joined(separator: " · "))
+                        .foregroundStyle(Palette.routeInk)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                    Mono(model.tier.name, size: 11, weight: 700, spacing: 0.06, color: model.tier.bar)
+                        .fixedSize()
+                }
+                .font(TaborFont.mono(12, 500))
+            } else if number != nil {
+                Mono(choices.isEmpty ? "NOT IN THE DATABASE" : "PICK ONE BELOW", size: 11, color: Palette.sub)
             }
             // A wrap taken from the chip shows as the chip itself.
             if let wrap, landed, draft.wrapFinding?.verdict != .unsure {
@@ -145,32 +165,40 @@ struct RevealView: View {
         .padding(.horizontal, 26)
         let details = Group {
             if ready, let model, let number {
-                HStack(spacing: 10) {
-                    let seen = (existing?.timesSeen ?? 0) + 1
-                    // YOUR 12th of 60 for a new vehicle, YOUR 3rd sighting for one you have:
-                    // its own "YOUR", since Polish says TWÓJ 12. but TWOJA 3. obserwacja.
-                    StatTile(label: isNewVehicle ? String(localized: "YOUR", comment: "Reveal tile: your Nth of this model")
-                                 : String(localized: "reveal.your.sighting", defaultValue: "YOUR",
-                                          comment: "Reveal tile: your Nth sighting of this vehicle"),
-                             value: Ordinal.string(isNewVehicle ? modelOwned + added : seen),
-                             valueColor: Palette.yellow,
-                             caption: !isNewVehicle ? String(localized: "caption.sighting", defaultValue: "sighting")
-                                 : countsHere ? String(localized: "of \(model.progressFleet)")
-                                 : String(localized: "of \(model.retired.count) retired"))
-                    let modelCount = countsHere ? modelOwned + added : stats.progress(model: model)
-                    StatTile(label: String(localized: "MODEL"), value: isNewModel ? String(localized: "NEW", comment: "Reveal tile: a model new to you") : "\(modelCount)",
-                             valueColor: isNewModel ? Palette.green : Palette.ink,
-                             caption: isNewModel ? String(localized: "species") : String(localized: "of \(model.progressFleet)"))
+                HStack(spacing: 12) {
+                    let total = countsHere ? model.progressFleet : model.retired.count
+                    let have = modelOwned + added
+                    ProgressBar(fraction: Double(have) / Double(max(total, 1)), color: tier.bar, height: 5)
+                    if countsHere {
+                        OwnedCount(owned: have, fleet: total, size: 15)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        (Text("\(have) ") + Text("of \(total) retired"))
+                            .layoutPriority(1)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                     if Calendar.current.isDateInToday(draft.date) {
                         let streak = draft.book.streak
-                        StatTile(label: String(localized: "STREAK"), value: "\(streak)",
-                                 caption: PluralCaption.days(streak))
+                        Label {
+                            Text(verbatim: "\(streak) \(PluralCaption.days(streak))")
+                        } icon: {
+                            Image(systemName: "flame.fill")
+                        }
+                        .layoutPriority(1)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .accessibilityLabel(Text("STREAK") + Text(": \(streak)"))
                     } else {
-                        // Imported shot from another day: it doesn't touch today's streak.
-                        StatTile(label: String(localized: "SHOT", comment: "Reveal tile: the date an imported photo was taken"), value: Self.shotDate.string(from: draft.date).uppercased(),
-                                 valueSize: 18, caption: Self.shotYear.string(from: draft.date))
+                        Label(Self.shotDate.string(from: draft.date), systemImage: "calendar")
+                            .layoutPriority(1)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                 }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.routeInk)
                 .padding(.top, 14)
                 .padding(.horizontal, 26)
                 .opacity(landed ? 1 : 0)
@@ -192,7 +220,8 @@ struct RevealView: View {
                     // Two other vehicles and a second car don't fit across: then they scroll.
                     ViewThatFits(in: .horizontal) {
                         chips.frame(maxWidth: .infinity, alignment: .leading)
-                        ScrollView(.horizontal, showsIndicators: false) { chips }
+                        ScrollView(.horizontal, showsIndicators: false) { chips.padding(.vertical, 4) }
+                            .padding(.vertical, -4)
                     }
                     // A scroll view takes any height it's offered; just the chips'.
                     .fixedSize(horizontal: false, vertical: true)
@@ -219,14 +248,10 @@ struct RevealView: View {
                 Text(wrap.map { RevealHint.wrapped($0, isNewVehicle: isNewVehicle, newForm: newForm) }
                      ?? RevealHint.text(model: model, number: number, owned: owned, isNewVehicle: isNewVehicle,
                                         timesSeen: (existing?.timesSeen ?? 0) + 1, firstWorks: firstWorks))
-                    .font(TaborFont.grotesk(13))
-                    .foregroundStyle(Palette.greenInk)
+                    .font(TaborFont.grotesk(15))
+                    .foregroundStyle(Palette.routeInk)
                     .lineSpacing(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 13)
-                    .padding(.horizontal, 15)
-                    .background(Palette.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.green.opacity(0.28)))
                     .padding(.top, 14)
                     .padding(.horizontal, 26)
                     .opacity(landed ? 1 : 0)
@@ -242,7 +267,11 @@ struct RevealView: View {
                 .opacity(landed ? 1 : 0.4)
                 .allowsHitTesting(landed)
             } else if ready {
-                holdButton
+                HoldToStickButton(landed: landed, stuck: stuck, sticking: sticking,
+                                  holdDuration: holdDuration, holding: $holding,
+                                  onShortCancel: nudgeCard) {
+                    Task { await stick() }
+                }
             } else if !choices.isEmpty {
                 ForEach(choices) { choiceButton($0) }
             } else {
@@ -252,25 +281,14 @@ struct RevealView: View {
                 Button {
                     editing = true
                 } label: {
-                    secondaryLabel(ready ? String(localized: "WRONG NUMBER?") : String(localized: "EDIT DETAILS"))
+                    secondaryLabel(ready ? String(localized: "WRONG NUMBER?").sentenceCased
+                                         : String(localized: "EDIT DETAILS").sentenceCased)
                 }
                 .buttonStyle(.plain)
-                if number == nil, landed {
-                    Button {
-                        Haptics.shared.tick()
-                        cropping = true
-                    } label: {
-                        secondaryLabel(String(localized: "CROP"))
-                            .opacity(rereading ? 0.5 : 1)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(rereading)
-                    .transition(.opacity)
-                }
                 // Only when the photo had something else worth cutting.
                 if ready, landed, stickerImage != nil, cut?.canRecut == true {
                     Button(action: recut) {
-                        secondaryLabel(String(localized: "WRONG CUTOUT?"))
+                        secondaryLabel(String(localized: "WRONG CUTOUT?").sentenceCased)
                             .opacity(recutting ? 0.5 : 1)
                     }
                     .buttonStyle(.plain)
@@ -285,8 +303,8 @@ struct RevealView: View {
 
         ZStack {
             Palette.bg.ignoresSafeArea()
-            RadialGradient(colors: [accent.opacity(0.08 + 0.34 * charge), .clear],
-                           center: wide ? .init(x: 0.3, y: 0.5) : .init(x: 0.5, y: 0.34), startRadius: 10, endRadius: 340)
+            RadialGradient(colors: [accent.opacity(0.04 + 0.18 * charge), .clear],
+                           center: wide ? .init(x: 0.3, y: 0.5) : .init(x: 0.5, y: 0.26), startRadius: 10, endRadius: 340)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
@@ -298,21 +316,21 @@ struct RevealView: View {
                         Haptics.shared.tick()
                         cropping = true
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "crop").font(.system(size: 12, weight: .semibold))
-                            Mono("CROP", size: 12)
-                        }
-                        .foregroundStyle(Palette.dim)
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 22)
-                        .contentShape(Rectangle())
-                        .opacity(rereading ? 0.4 : 1)
+                        Label(String(localized: "CROP").sentenceCased, systemImage: "crop")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .controlGlass(Capsule(), interactive: true)
+                            .hitArea(top: 4, bottom: 4, sides: 4)
+                            .opacity(rereading ? 0.4 : 1)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(StickerPressStyle())
                     .disabled(rereading || sticking)
                     Spacer()
                     if let step {
-                        Mono("\(step.index + 1) / \(step.count)" as String, size: 12, color: Palette.faint)
+                        Mono("\(step.index + 1) / \(step.count)" as String, size: 12, weight: 600, color: Palette.sub)
                         Spacer()
                     }
                     Button {
@@ -320,23 +338,28 @@ struct RevealView: View {
                         draft.debug?.log(step == nil ? "retake" : "skip", number: draft.number, modelId: draft.modelId)
                         if let step { step.done(nil) } else { dismiss() }
                     } label: {
-                        Mono(step != nil ? "SKIP" : draft.fromCamera ? "RETAKE" : "CANCEL", size: 12)
-                            .padding(.vertical, 12)
-                            .padding(.horizontal, 22)
-                            .contentShape(Rectangle())
+                        Text(step != nil ? String(localized: "SKIP").sentenceCased
+                             : draft.fromCamera ? String(localized: "RETAKE").sentenceCased
+                             : String(localized: "CANCEL").sentenceCased)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .controlGlass(Capsule(), interactive: true)
+                            .hitArea(top: 4, bottom: 4, sides: 4)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(StickerPressStyle())
                 }
-                // The bigger target overlaps the space around the row, not the layout.
-                .padding(.top, -2)
-                .padding(.bottom, -12)
+                .padding(.top, 8)
+                .padding(.horizontal, 26)
 
                 if wide {
                     // An opened foldable: the sticker big on the left, what it is and what to do
                     // with it in a phone's column on the right.
                     HStack(spacing: 0) {
                         VStack(spacing: 22) {
-                            stage(number: number, model: model, tier: tier, isNew: isNewVehicle && ready, foil: wrap != nil)
+                            stage(number: number, tier: tier, isNew: isNewVehicle && ready, foil: wrap != nil)
                                 .scaleEffect(1.2)
                             shotStrip
                         }
@@ -351,16 +374,16 @@ struct RevealView: View {
                         .frame(width: 440)
                     }
                 } else {
-                    header
                     // Upright or half folded there's height to spare: a bigger sticker.
-                    stage(number: number, model: model, tier: tier, isNew: isNewVehicle && ready, foil: wrap != nil)
+                    stage(number: number, tier: tier, isNew: isNewVehicle && ready, foil: wrap != nil)
                         .scaleEffect(tall ? 1.3 : 1)
                         .frame(maxWidth: .infinity)
-                        .frame(height: tall ? 340 : 250)
+                        .frame(minHeight: 150, idealHeight: tall ? 340 : 258, maxHeight: tall ? 340 : 280)
                         .padding(.top, 12)
                     shotStrip
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 6)
+                        .padding(.top, 8)
+                    header
                     details
                     Spacer(minLength: 16)
                     actions
@@ -523,10 +546,11 @@ struct RevealView: View {
                     }
                 }
                 .foregroundStyle(partner == nil ? Palette.yellow : isNew ? Palette.green : Palette.ink)
-                .padding(.vertical, 10)
                 .padding(.leading, 14)
                 .padding(.trailing, partner == nil ? 14 : 6)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .hitArea(top: 4, bottom: 4, sides: 0)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(partner.map { Text("Second car \(String($0)). Change it") } ?? Text("Add the second car"))
@@ -538,15 +562,18 @@ struct RevealView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(Palette.sub)
-                        .padding(.vertical, 10)
                         .padding(.horizontal, 12)
+                        .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
+                        .hitArea(top: 4, bottom: 4, sides: 0)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove the second car")
             }
         }
-        .overlay(Capsule().strokeBorder(partner == nil ? Palette.yellow.opacity(0.6) : Color.white.opacity(0.14),
+        .frame(height: 36)
+        .background(partner == nil ? Color.clear : Palette.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(partner == nil ? Palette.yellow.opacity(0.6) : Palette.hairline,
                                         style: StrokeStyle(lineWidth: 1, dash: partner == nil ? [4, 3] : [])))
         .animation(.snappy, value: partner)
     }
@@ -578,10 +605,11 @@ struct RevealView: View {
                 }
             }
             .foregroundStyle(on ? Palette.foilDeep : Palette.foilInk)
-            .padding(.vertical, 10)
             .padding(.horizontal, 14)
+            .frame(height: 36)
             .background { if on { Foil(animated: true).clipShape(Capsule()) } }
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
+            .hitArea(top: 4, bottom: 4, sides: 0)
         }
         .buttonStyle(.plain)
         .overlay(Capsule().strokeBorder(on ? Color.clear : Palette.foilInk.opacity(0.7),
@@ -676,7 +704,7 @@ struct RevealView: View {
             .padding(.leading, 10)
             .padding(.trailing, 14)
             .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.yellow.opacity(0.35)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Palette.hairline))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -695,9 +723,9 @@ struct RevealView: View {
             }
         } label: {
             HStack(spacing: 7) {
-                // Its sticker says which vehicle in the photo this is.
-                if let png = alsoStickers[v.number], let img = UIImage(data: png) {
-                    Image(uiImage: img).resizable().scaledToFit().frame(width: 30, height: 20)
+                // Its pre-decoded thumbnail says which vehicle in the photo this is.
+                if let thumb = alsoStickers[v.number]?.thumb {
+                    Image(uiImage: thumb).resizable().scaledToFit().frame(width: 30, height: 20)
                 } else {
                     Image(systemName: v.model.kind == .tram ? "tram.fill" : "bus.fill").font(.system(size: 11, weight: .bold))
                 }
@@ -711,12 +739,14 @@ struct RevealView: View {
                 }
             }
             .foregroundStyle(tint)
-            .padding(.vertical, alsoStickers[v.number] == nil ? 10 : 6)
             .padding(.horizontal, 14)
-            .contentShape(Rectangle())
+            .frame(height: 36)
+            .background(added ? Palette.card : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+            .hitArea(top: 4, bottom: 4, sides: 0)
         }
         .buttonStyle(.plain)
-        .overlay(Capsule().strokeBorder(added ? Color.white.opacity(0.14) : Palette.yellow.opacity(0.6),
+        .overlay(Capsule().strokeBorder(added ? Palette.hairline : Palette.yellow.opacity(0.6),
                                         style: StrokeStyle(lineWidth: 1, dash: added ? [] : [4, 3])))
         .accessibilityLabel(added ? Text("\(String(v.number)), \(v.model.name), added. Leave it out")
                                   : Text("Also in the photo: \(String(v.number)), \(v.model.name). Add it"))
@@ -740,25 +770,47 @@ struct RevealView: View {
             guard let task = draft.sticker else { continue }
             let avoid = cut?.label, box = v.box, n = v.number
             Task {
-                let other = await Task.detached(priority: .userInitiated) { () -> StickerCut.Other in
-                    guard let main = await task.value else { return .none }
-                    return StickerCut.other(main.lift, numberBox: box, avoiding: avoid ?? main.label)
+                enum CutOutcome: Sendable {
+                    case sticker(Data, UIImage, String)
+                    case sameObject
+                    case none(String)
+                }
+                let outcome = await Task.detached(priority: .userInitiated) { () -> CutOutcome in
+                    guard let main = await task.value else { return .none("none") }
+                    let other = StickerCut.other(main.lift, numberBox: box, avoiding: avoid ?? main.label)
+                    switch other {
+                    case .sticker(let png):
+                        let thumb = PhotoStore.downsample(png, maxPixel: 90).map {
+                            UIImage(cgImage: $0).preparingForDisplay() ?? UIImage(cgImage: $0)
+                        } ?? UIImage(data: png)
+                        guard let thumb else { return .none("none") }
+                        return .sticker(png, thumb, "\(other)")
+                    case .sameObject:
+                        return .sameObject
+                    default:
+                        return .none("\(other)")
+                    }
                 }.value
                 // The number was fixed meanwhile: this was judged against the old one.
                 guard draft.number == caught else { return }
-                switch other {
-                case .sticker(let png):
-                    withAnimation(.snappy) { alsoStickers[n] = png }
+                let note: String
+                switch outcome {
+                case .sticker(let png, let thumb, let desc):
+                    withAnimation(.snappy) { alsoStickers[n] = (png, thumb) }
+                    note = desc
                 case .sameObject where AlsoInShot.couldBeMisread(n, of: caught):
                     withAnimation(.snappy) {
                         misreads.insert(n)
                         draft.alsoAdded.removeAll { $0 == n }
                     }
-                default:
-                    break
+                    note = "sameObject"
+                case .sameObject:
+                    note = "sameObject"
+                case .none(let desc):
+                    note = desc
                 }
                 draft.debug?.log("also-in-shot", number: n, modelId: draft.alsoInShot.first { $0.number == n }?.model.id,
-                                 note: "\(other)")
+                                 note: note)
             }
         }
     }
@@ -771,13 +823,18 @@ struct RevealView: View {
             draft.modelId = m.id
         } label: {
             HStack(spacing: 12) {
-                KindTag(kind: m.kind)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(draft.number.map(m.name(of:)) ?? m.name).font(TaborFont.grotesk(17, 700)).lineLimit(1).minimumScaleFactor(0.8)
                     // Years first: on a narrow phone it's "TRAMWAJE WARSZAWSKIE" that should get cut.
-                    Mono([m.yearsDisplay, m.operators.first?.uppercased()].compactMap { $0 }.joined(separator: " · "),
-                         size: 10, color: Palette.sub)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: m.kind == .bus ? "bus.fill" : "tram.fill")
+                            .font(.system(size: 10.5))
+                            .accessibilityLabel(m.kind.name)
+                        Mono([m.yearsDisplay, m.operators.first?.uppercased()].compactMap { $0 }.joined(separator: " · "),
+                             size: 10, color: Palette.sub)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Palette.sub)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
@@ -795,14 +852,13 @@ struct RevealView: View {
     }
 
     private func secondaryLabel(_ text: String) -> some View {
-        Mono(text, size: 12.5, color: Palette.sub)
+        Text(text)
+            .font(.body)
+            .foregroundStyle(Palette.routeInk)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity)
-            .padding(14)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.14)))
-            // A plain button only takes taps on what's drawn: make the whole box count.
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     /// The lifter found more than one object and kept the wrong one: cut the next instead.
@@ -829,56 +885,61 @@ struct RevealView: View {
 
     /// Photo while developing, die-cut sticker once landed.
     @ViewBuilder
-    private func stage(number: Int?, model: VehicleModel?, tier: Tier, isNew: Bool, foil: Bool) -> some View {
-        let batch = number.flatMap { model?.batch(containing: $0) }
+    private func stage(number: Int?, tier: Tier, isNew: Bool, foil: Bool) -> some View {
         ZStack {
             // 1. The raw photo, washed out and pulsing while the cut-out is made.
             //    If no subject could be lifted, the photo card itself becomes the sticker.
             if !landed || stickerImage == nil {
-                VStack(spacing: 10) {
-                    photoCard
-                        .background {
-                            if landed && foil {
-                                Foil(animated: true).clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-                                    .padding(-3)
-                            }
+                photoCard
+                    .background {
+                        if landed && foil {
+                            Foil(animated: true).clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                                .padding(-3)
                         }
-                    if landed { stickerCaption(number: number, model: model, tier: tier, batch: batch) }
-                }
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if landed && isNew { newBadge }
+                    }
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
 
             // 2. The sticker.
             if landed, let img = stickerImage {
-                VStack(spacing: 10) {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 330, maxHeight: 170)
-                        .modifier(FoilIf(on: foil, image: Image(uiImage: img), width: 5, animated: true))
-                        // Shadow before the sheen: under it, the blur was redrawn every frame.
-                        .shadow(color: .black.opacity(0.6), radius: 14, y: 16)
-                        .overlay {
-                            GlossSweep()
-                                .mask(Image(uiImage: img).resizable().scaledToFit())
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if isNew { newBadge }
-                        }
-                    stickerCaption(number: number, model: model, tier: tier, batch: batch)
-                }
-                // A re-cut or another shot slaps down like the first one did.
-                .id("\(shown)/\(cut?.index ?? 0)")
-                .transition(.asymmetric(insertion: .scale(scale: 1.35).combined(with: .opacity), removal: .opacity))
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .modifier(FoilIf(on: foil, image: Image(uiImage: img), width: 5, animated: true))
+                    // Shadow before the sheen: under it, the blur was redrawn every frame.
+                    .shadow(color: .black.opacity(0.6), radius: 14, y: 16)
+                    .overlay {
+                        GlossSweep()
+                            .mask(Image(uiImage: img).resizable().scaledToFit())
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isNew { newBadge }
+                    }
+                    // A re-cut or another shot slaps down like the first one did.
+                    .id("\(shown)/\(cut?.index ?? 0)")
+                    .transition(.asymmetric(insertion: .scale(scale: 1.35).combined(with: .opacity), removal: .opacity))
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            if landed, let number {
+                NumberTag(number: number, size: 25) { EmptyView() }
+                    .offset(x: 6, y: 12)
+            }
+        }
+        .frame(maxWidth: wide || tall ? 330 : 380, maxHeight: 232)
+        .padding(.horizontal, 19)
+        .padding(.bottom, 16)
         .overlay { if sparkle { SparkleBurst(color: tier == .common ? Palette.yellow : tier.color) } }
         // The wrap's own: foil-coloured, again whenever the chip adds it.
         .overlay { if foilBurst > 0 { SparkleBurst(color: Palette.foilInk, colors: Palette.foil, reach: 1.15).id(foilBurst) } }
         .rotation3DEffect(.degrees(Double(tilt.width) / 8), axis: (x: 0, y: 1, z: 0))
         .rotation3DEffect(.degrees(Double(-tilt.height) / 8), axis: (x: 1, y: 0, z: 0))
         .rotationEffect(.degrees(sticking ? 0 : -2.2 + (nudge ? 3 : 0)))
-        .scaleEffect(sticking ? 0.18 : (holding ? 1 - 0.06 * holdProgress : 1))
+        .scaleEffect(sticking ? 0.18 : (holding ? 0.94 : 1))
+        .animation(holding ? .linear(duration: holdDuration) : .spring(response: 0.35), value: holding)
         .offset(y: sticking ? 520 : 0)
         .opacity(sticking ? 0 : 1)
         .gesture(
@@ -975,14 +1036,20 @@ struct RevealView: View {
     }
 
     private var photoCard: some View {
-        Group {
-            if let img = draft.preview {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else {
+        GeometryReader { geo in
+            ZStack {
                 Palette.photoWell
+                if let img = draft.preview {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
             }
         }
-        .frame(width: 286, height: 196)
+        .aspectRatio(3 / 2, contentMode: .fit)
+        .frame(maxWidth: 286, maxHeight: 196)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         // A tall imported photo would otherwise take taps outside the card.
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -991,7 +1058,18 @@ struct RevealView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.14)))
         .shadow(color: .black.opacity(0.5), radius: 16, y: 14)
         .blur(radius: developing ? 3 * (1 - charge) : 0)
-        .phaseAnimator([1.0, 0.97]) { v, s in v.scaleEffect(developing ? s : 1) } animation: { _ in .easeInOut(duration: 0.7) }
+        .scaleEffect(pulse ? 0.97 : 1)
+        .task(id: developing && !lowPower) {
+            if developing && !lowPower {
+                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    pulse = false
+                }
+            }
+        }
     }
 
     private var newBadge: some View {
@@ -1006,105 +1084,29 @@ struct RevealView: View {
             .transition(.scale(scale: 0.2).combined(with: .opacity))
     }
 
-    private func stickerCaption(number: Int?, model: VehicleModel?, tier: Tier, batch: Batch?) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(number.map(FleetNumber.label) ?? "????")
-                .font(TaborFont.mono(30, 700))
-                .em(0.02, size: 30)
-                .foregroundStyle(Palette.stickerInk)
-                .padding(.vertical, 2)
-                .padding(.horizontal, 10)
-                .background(Palette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .rotationEffect(.degrees(-2))
-                .shadow(color: .black.opacity(0.4), radius: 4, y: 3)
-            VStack(alignment: .leading, spacing: 4) {
-                Mono([batch?.placeDisplay.nonEmpty, batch?.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
-                     .nonEmpty ?? model?.kind.name ?? missingCaption(number: number), size: 10.5, spacing: 0.12, color: Palette.sub)
-                    .lineLimit(1)
-                if let model { TierPill(tier: tier, fleet: model.fleet, solid: false) }
-            }
-        }
-    }
-
-    /// Under the number tag while there's no model: a number read but shared, or not listed,
-    /// isn't "not read".
-    private func missingCaption(number: Int?) -> String {
-        guard number != nil else { return String(localized: "NUMBER NOT READ") }
-        return choices.isEmpty ? String(localized: "NOT IN THE DATABASE") : String(localized: "PICK ONE BELOW")
-    }
-
     // MARK: - Hold to stick
-
-    private var holdButton: some View {
-        ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.yellow)
-            GeometryReader { geo in
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.white.opacity(0.45))
-                    .frame(width: geo.size.width * holdProgress)
-            }
-            Text(holding ? "Keep holding…" : "Hold to stick it in the book")
-                .font(TaborFont.grotesk(16, 700))
-                .em(-0.01, size: 16)
-                .foregroundStyle(Palette.bg)
-                .frame(maxWidth: .infinity)
-                .contentTransition(.opacity)
-        }
-        .frame(height: 56)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .scaleEffect(holding ? 0.97 : 1)
-        .animation(.spring(response: 0.25, dampingFraction: 0.6), value: holding)
-        .opacity(landed ? 1 : 0.4)
-        .allowsHitTesting(landed)
-        .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 40) {
-            Task { await stick() }
-        } onPressingChanged: { down in
-            if down { beginHold() } else if !sticking { cancelHold() }
-        }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("Stick it in the book")
-        .accessibilityAction { Task { await stick() } }
-    }
 
     private func bigButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(TaborFont.grotesk(16, 700))
-                .frame(maxWidth: .infinity)
-                .padding(17)
+                .em(-0.01, size: 16)
                 .foregroundStyle(Palette.bg)
+                .frame(maxWidth: .infinity)
+                .frame(height: 56)
                 .background(Palette.yellow, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(StickerPressStyle())
     }
 
-    private func beginHold() {
-        holding = true
-        Haptics.shared.beginHold()
-        let start = Date()
-        Task { @MainActor in
-            while holding, !sticking {
-                let p = min(Date().timeIntervalSince(start) / holdDuration, 1)
-                holdProgress = p
-                Haptics.shared.updateHold(progress: p)
-                try? await Task.sleep(for: .milliseconds(16))
-            }
-        }
-    }
-
-    private func cancelHold() {
-        holding = false
-        Haptics.shared.endHold()
+    private func nudgeCard() {
         // A quick tap: teach the gesture with a wobble instead of doing nothing.
-        if holdProgress < 0.35 {
-            Haptics.shared.nope()
-            withAnimation(.spring(response: 0.2, dampingFraction: 0.3)) { nudge = true }
-            Task {
-                try? await Task.sleep(for: .milliseconds(160))
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.4)) { nudge = false }
-            }
+        Haptics.shared.nope()
+        withAnimation(.spring(response: 0.2, dampingFraction: 0.3)) { nudge = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(160))
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.4)) { nudge = false }
         }
-        withAnimation(.spring(response: 0.35)) { holdProgress = 0 }
     }
 
     // MARK: - Sequencing
@@ -1201,11 +1203,27 @@ struct RevealView: View {
         holding = false
         Haptics.shared.endHold()
         Haptics.shared.stick()
-        holdProgress = 1
 
         let ownedBefore = Set(draft.book.stats.owned(modelId: model.id).map(\.number))
         let partner = secondCar(model: model, number: number)
         let cars = [number] + (partner.flatMap { $0.model.id == model.id ? [$0.number] : nil } ?? [])
+        // Pre-decode thumbnails off-main during the 720 ms peel+slap flight so opening the book
+        // never decodes full-res stickers or photos on the main thread.
+        let photoData = draft.photo
+        let cutPNG = stickerPNG
+        let extraPNGs: [Int: Data] = Dictionary(uniqueKeysWithValues: draft.alsoAdded.compactMap { n in
+            alsoStickers[n].map { (n, $0.png) }
+        })
+        let prewarmTask = Task.detached(priority: .userInitiated) {
+            let sizes = PrewarmedThumbs.sizes
+            let sticker = Self.decodeThumbs(from: cutPNG, sizes: sizes)
+            let photo = Self.decodeThumbs(from: photoData, sizes: sizes)
+            var also: [Int: [Int: UIImage]] = [:]
+            for (n, png) in extraPNGs {
+                also[n] = Self.decodeThumbs(from: png, sizes: sizes)
+            }
+            return PrewarmedThumbs(sticker: sticker, photo: photo, also: also)
+        }
         // Peel: lift and straighten.
         withAnimation(.easeOut(duration: 0.2)) { tilt = .zero }
         try? await Task.sleep(for: .milliseconds(240))
@@ -1214,7 +1232,8 @@ struct RevealView: View {
         HangLog.mark("stick")
         withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { sticking = true }
         try? await Task.sleep(for: .milliseconds(480))
-        save(model: model, number: number)
+        let prewarmed = await prewarmTask.value
+        save(model: model, number: number, prewarmed: prewarmed)
 
         let owned = ownedBefore.union(cars)
         // As the badges count: what's in service, plus the retired ones you have.
@@ -1234,14 +1253,33 @@ struct RevealView: View {
         }
     }
 
-    private func save(model: VehicleModel, number: Int) {
+    nonisolated private static func decodeThumbs(from data: Data?, sizes: [Int]) -> [Int: UIImage] {
+        guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return [:] }
+        var out: [Int: UIImage] = [:]
+        for size in sizes where out[size] == nil {
+            guard let cg = PhotoStore.thumbnail(from: src, maxPixel: size) else { continue }
+            out[size] = UIImage(cgImage: cg).preparingForDisplay() ?? UIImage(cgImage: cg)
+        }
+        return out
+    }
+
+    private func save(model: VehicleModel, number: Int, prewarmed: PrewarmedThumbs) {
         HangLog.mark("save")
+        func seed(_ images: [Int: UIImage], for file: String?) {
+            guard let file, !images.isEmpty else { return }
+            let snap = PhotoStore.snapshot(for: file)
+            for (size, img) in images {
+                PhotoStore.seedCache(img, for: file, maxPixel: size, snapshot: snap)
+            }
+        }
         let line = draft.line?.trimmingCharacters(in: .whitespaces).nonEmpty
         let ext = PhotoStore.fileExtension(of: draft.photo)
         let s = Sighting(number: number, modelId: model.id, date: draft.date, line: line,
                          photoFile: PhotoStore.save(draft.photo, ext: ext),
                          stickerFile: stickerPNG.flatMap { PhotoStore.save($0, ext: "png") })
         s.wrap = draft.wrap?.id
+        seed(prewarmed.sticker, for: s.stickerFile)
+        seed(prewarmed.photo, for: s.photoFile)
         context.insert(s)
         draft.debug?.log("stuck", number: number, modelId: model.id, line: s.line, note: s.wrap)
         // A coupled tram's other car: a catch of its own, with its own copies of the files so
@@ -1249,13 +1287,17 @@ struct RevealView: View {
         // its motor car the tram model that pairs (never `catalog.match`: its number may be a
         // bus's too), and a millisecond earlier so lists keep the shot car on top.
         var cars = [s]
+        var carStickers: [(group: Int, png: Data?)] = [(-1, stickerPNG)]
         if let (p, pModel) = secondCar(model: model, number: number) {
             let second = Sighting(number: p, modelId: pModel.id, date: draft.date.addingTimeInterval(-0.001), line: line,
                                   photoFile: PhotoStore.save(draft.photo, ext: ext),
                                   stickerFile: stickerPNG.flatMap { PhotoStore.save($0, ext: "png") })
             second.pairedWith = number
+            seed(prewarmed.sticker, for: second.stickerFile)
+            seed(prewarmed.photo, for: second.photoFile)
             context.insert(second)
             cars.append(second)
+            carStickers.append((-1, stickerPNG))
             let source = draft.partnerSuggestions.first { $0.number == p }?.source.rawValue ?? "typed"
             draft.debug?.log("partner", number: p, modelId: pModel.id, line: line, note: source)
         }
@@ -1270,11 +1312,15 @@ struct RevealView: View {
                 ? LiveHints.line(for: n, kind: v.model.kind, snapshot: LiveFleetService.shared.snapshot,
                                  at: draft.date, model: v.model, nearby: draft.nearby, catalog: catalog)
                 : nil
+            let extraPNG = alsoStickers[n]?.png
             let other = Sighting(number: n, modelId: v.model.id, date: draft.date.addingTimeInterval(-0.002 - 0.001 * Double(i)),
                                  line: vLine, photoFile: PhotoStore.save(draft.photo, ext: ext),
-                                 stickerFile: alsoStickers[n].flatMap { PhotoStore.save($0, ext: "png") })
+                                 stickerFile: extraPNG.flatMap { PhotoStore.save($0, ext: "png") })
+            seed(prewarmed.also[n] ?? [:], for: other.stickerFile)
+            seed(prewarmed.photo, for: other.photoFile)
             context.insert(other)
             cars.append(other)
+            carStickers.append((n, extraPNG))
             draft.debug?.log("also-added", number: n, modelId: v.model.id, line: vLine)
         }
         if draft.modelPickedByHand {
@@ -1291,25 +1337,43 @@ struct RevealView: View {
         if let reason = SupportAsk.reason(catchesBefore: catches - added, catchesAfter: catches, firstLegendary: firstLegendary) {
             router.askForSupport(reason)
         }
-        // Shrinking a full-size shot takes a moment, and so does re-encoding the sticker (as cut,
-        // PNG, for now): both off the main thread, then each sighting points at its own small
-        // copies (HEIC, so new names), the book is saved once for the two, and the big ones go.
-        let files = cars.map(\.photoFile)
+        // Shrinking a full-size shot and stickers off the main thread, then pre-warming
+        // ThumbStore and PhotoStore.cache before mutating sightings so the book redraws at 0 ms.
+        let jobs = cars.enumerated().map { idx, car in
+            CompactionInput(index: idx, photoFile: car.photoFile, stickerFile: car.stickerFile,
+                            stickerGroup: carStickers[idx].group, stickerPNG: carStickers[idx].png)
+        }
         let original = draft.photo
         Task { @MainActor in
-            let shrinking = files.contains { $0 != nil }
-                ? Task.detached(priority: .utility) { PhotoStore.compact(original) } : nil
-            let stickers = await TaborStore.StickerCopies(of: cars)
-            let small = await shrinking?.value
+            let results = await Task.detached(priority: .utility) {
+                Self.compactAndPrewarm(jobs: jobs, originalPhoto: original)
+            }.value
             await BookQuiet.pass()
-            var replaced = stickers?.swap() ?? []
-            if let small {
-                for (car, file) in zip(cars, files) {
-                    // Deleted (or edited) meanwhile: leave it be.
-                    guard let file, !car.isDeleted, car.modelContext != nil, car.photoFile == file,
-                          let smallFile = PhotoStore.save(small, ext: "heic") else { continue }
-                    car.photoFile = smallFile
-                    replaced.append(file)
+            var replaced: [String] = []
+            for r in results {
+                let car = cars[r.index]
+                let alive = !car.isDeleted && car.modelContext != nil
+                if let newPhoto = r.newPhoto {
+                    if alive && car.photoFile == r.oldPhoto {
+                        if let snap = r.photoSnap {
+                            for (size, img) in r.photoThumbs { PhotoStore.seedCache(img, for: newPhoto, maxPixel: size, snapshot: snap) }
+                        }
+                        car.photoFile = newPhoto
+                        if let oldPhoto = r.oldPhoto { replaced.append(oldPhoto) }
+                    } else {
+                        PhotoStore.delete(newPhoto)
+                    }
+                }
+                if let newSticker = r.newSticker {
+                    if alive && car.stickerFile == r.oldSticker {
+                        if let snap = r.stickerSnap {
+                            for (size, img) in r.stickerThumbs { PhotoStore.seedCache(img, for: newSticker, maxPixel: size, snapshot: snap) }
+                        }
+                        car.stickerFile = newSticker
+                        if let oldSticker = r.oldSticker { replaced.append(oldSticker) }
+                    } else {
+                        PhotoStore.delete(newSticker)
+                    }
                 }
             }
             guard !replaced.isEmpty else { return }
@@ -1324,14 +1388,33 @@ struct RevealView: View {
         // Subject lifting can outlast the reveal's 2.5 s cap (first run loads the model);
         // attach the sticker whenever it's ready instead of losing it.
         if s.stickerFile == nil, let stickerTask = draft.sticker {
+            let shotCount = shot.count
             Task { @MainActor in
                 guard let png = await stickerTask.value?.png else { return }
+                let prepared = await Task.detached(priority: .utility) { () -> [(file: String, thumbs: [Int: UIImage], snap: PhotoStore.CacheSnapshot)] in
+                    let small = PhotoStore.compactSticker(png)
+                    let data = small ?? png
+                    let ext = small != nil ? "heic" : "png"
+                    return (0..<shotCount).compactMap { _ in
+                        guard let file = PhotoStore.save(data, ext: ext) else { return nil }
+                        let thumbs = ThumbStore.make(from: data, of: file, sizes: PrewarmedThumbs.sizes)
+                        return (file, thumbs, PhotoStore.snapshot(for: file))
+                    }
+                }.value
                 await BookQuiet.pass()
-                for car in shot where car.stickerFile == nil && !car.isDeleted && car.modelContext != nil {
-                    car.stickerFile = PhotoStore.save(png, ext: "png")
+                var placed = false
+                for (car, item) in zip(shot, prepared) {
+                    if car.stickerFile == nil && !car.isDeleted && car.modelContext != nil {
+                        for (size, img) in item.thumbs {
+                            PhotoStore.seedCache(img, for: item.file, maxPixel: size, snapshot: item.snap)
+                        }
+                        car.stickerFile = item.file
+                        placed = true
+                    } else {
+                        PhotoStore.delete(item.file)
+                    }
                 }
-                try? context.save()
-                await TaborStore.compactStickers(shot, in: context)
+                if placed { try? context.save() }
             }
         }
         // The place wasn't known yet at the save (a quick shot, a slow fix): it follows.
@@ -1359,6 +1442,81 @@ struct RevealView: View {
         return true
     }
 
+    private struct CompactionInput: Sendable {
+        let index: Int
+        let photoFile: String?
+        let stickerFile: String?
+        let stickerGroup: Int
+        let stickerPNG: Data?
+    }
+
+    private struct CompactionResult: Sendable {
+        let index: Int
+        let oldPhoto: String?
+        let newPhoto: String?
+        let photoThumbs: [Int: UIImage]
+        let photoSnap: PhotoStore.CacheSnapshot?
+        let oldSticker: String?
+        let newSticker: String?
+        let stickerThumbs: [Int: UIImage]
+        let stickerSnap: PhotoStore.CacheSnapshot?
+    }
+
+    nonisolated private static func compactAndPrewarm(jobs: [CompactionInput], originalPhoto: Data) -> [CompactionResult] {
+        let sizes = PrewarmedThumbs.sizes
+        let hasPhoto = jobs.contains { $0.photoFile != nil }
+        let smallPhoto = hasPhoto ? PhotoStore.compact(originalPhoto) : nil
+        var compactedStickers: [Int: Data] = [:]
+        return jobs.map { job in
+            var newPhoto: String?
+            var photoThumbs: [Int: UIImage] = [:]
+            var photoSnap: PhotoStore.CacheSnapshot?
+            if let oldPhoto = job.photoFile {
+                if let smallPhoto, let saved = PhotoStore.save(smallPhoto, ext: "heic") {
+                    newPhoto = saved
+                    photoThumbs = ThumbStore.make(from: smallPhoto, of: saved, sizes: sizes)
+                    photoSnap = PhotoStore.snapshot(for: saved)
+                } else {
+                    _ = ThumbStore.make(from: originalPhoto, of: oldPhoto, sizes: sizes)
+                }
+            }
+
+            var newSticker: String?
+            var stickerThumbs: [Int: UIImage] = [:]
+            var stickerSnap: PhotoStore.CacheSnapshot?
+            if let oldSticker = job.stickerFile, let rawPNG = job.stickerPNG {
+                let smallSticker: Data?
+                if let cached = compactedStickers[job.stickerGroup] {
+                    smallSticker = cached
+                } else if let made = PhotoStore.compactSticker(rawPNG) {
+                    compactedStickers[job.stickerGroup] = made
+                    smallSticker = made
+                } else {
+                    smallSticker = nil
+                }
+                if let smallSticker, let saved = PhotoStore.save(smallSticker, ext: "heic") {
+                    newSticker = saved
+                    stickerThumbs = ThumbStore.make(from: smallSticker, of: saved, sizes: sizes)
+                    stickerSnap = PhotoStore.snapshot(for: saved)
+                } else {
+                    _ = ThumbStore.make(from: rawPNG, of: oldSticker, sizes: sizes)
+                }
+            }
+
+            return CompactionResult(
+                index: job.index,
+                oldPhoto: job.photoFile,
+                newPhoto: newPhoto,
+                photoThumbs: photoThumbs,
+                photoSnap: photoSnap,
+                oldSticker: job.stickerFile,
+                newSticker: newSticker,
+                stickerThumbs: stickerThumbs,
+                stickerSnap: stickerSnap
+            )
+        }
+    }
+
     private func kicker(isNewVehicle: Bool, isNewModel: Bool, modelOwned: Int, added: Int, existing: OwnedVehicle?) -> String {
         guard let model, draft.number != nil else {
             let choices = choices
@@ -1377,6 +1535,99 @@ struct RevealView: View {
         if isNewModel { return String(localized: "NEW SPECIES · YOUR \(Ordinal.string(1))") }
         let nth = Ordinal.string(modelOwned + added)
         return model.kind == .tram ? String(localized: "NEW TRAM · YOUR \(nth)") : String(localized: "NEW BUS · YOUR \(nth)")
+    }
+}
+
+/// Pre-decoded thumbnails prepared during `stick()`'s flight.
+private struct PrewarmedThumbs: Sendable {
+    let sticker: [Int: UIImage]
+    let photo: [Int: UIImage]
+    let also: [Int: [Int: UIImage]]
+
+    static let sizes = [ThumbStore.logRow, ThumbStore.indexRow, ThumbStore.page]
+}
+
+/// Isolated from `RevealView.body` so 60 Hz hold progress updates don't re-run the whole reveal.
+private struct HoldToStickButton: View {
+    let landed: Bool
+    let stuck: Bool
+    let sticking: Bool
+    let holdDuration: Double
+    @Binding var holding: Bool
+    let onShortCancel: () -> Void
+    let onStick: () -> Void
+
+    @State private var holdProgress = 0.0
+    @State private var completed = false
+    @State private var holdTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.yellow)
+            GeometryReader { geo in
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.white.opacity(0.45))
+                    .frame(width: geo.size.width * holdProgress)
+            }
+            Text(holding ? "Keep holding…" : "Hold to stick it in the book")
+                .font(TaborFont.grotesk(16, 700))
+                .em(-0.01, size: 16)
+                .foregroundStyle(Palette.bg)
+                .frame(maxWidth: .infinity)
+                .contentTransition(.opacity)
+        }
+        .frame(height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .scaleEffect(holding ? 0.97 : 1)
+        .animation(.spring(response: 0.25, dampingFraction: 0.6), value: holding)
+        .opacity(landed ? 1 : 0.4)
+        .allowsHitTesting(landed)
+        .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 40) {
+            completed = true
+            holdTask?.cancel()
+            holdTask = nil
+            holdProgress = 1
+            holding = false
+            onStick()
+        } onPressingChanged: { down in
+            if down {
+                beginHold()
+            } else if !completed && !stuck && !sticking {
+                cancelHold()
+            }
+        }
+        .onDisappear {
+            holdTask?.cancel()
+            holdTask = nil
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Stick it in the book")
+        .accessibilityAction { onStick() }
+    }
+
+    private func beginHold() {
+        completed = false
+        holding = true
+        Haptics.shared.beginHold()
+        let start = Date()
+        holdTask?.cancel()
+        holdTask = Task { @MainActor in
+            while !Task.isCancelled, holding, !sticking, !completed {
+                let p = min(Date().timeIntervalSince(start) / holdDuration, 1)
+                holdProgress = p
+                Haptics.shared.updateHold(progress: p)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func cancelHold() {
+        holdTask?.cancel()
+        holdTask = nil
+        holding = false
+        Haptics.shared.endHold()
+        if holdProgress < 0.35 { onShortCancel() }
+        withAnimation(.spring(response: 0.35)) { holdProgress = 0 }
     }
 }
 

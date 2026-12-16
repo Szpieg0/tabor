@@ -120,6 +120,9 @@ struct CatchView: View {
     @State private var bracketUpright: CGRect = .zero
     /// The rapid toggle and modes' width, so SPOTTING beside them can shrink to fit.
     @State private var modesWidth: CGFloat = 0
+    /// SPOTTING's width (RAPID's, with DEBUG beside it): on its side, the hint only shares its
+    /// row when it fits beside it.
+    @State private var spottingWidth: CGFloat = 80
     /// Brief confirmation in the hint pill ("GEOTAG OFF").
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
@@ -154,11 +157,11 @@ struct CatchView: View {
                 .allowsHitTesting(false)
 
             LinearGradient(stops: [
-                .init(color: Color(hex: 0x060709, opacity: 0.8), location: 0),
-                .init(color: Color(hex: 0x060709, opacity: 0.05), location: 0.24),
+                .init(color: Palette.bg.opacity(0.8), location: 0),
+                .init(color: Palette.bg.opacity(0.05), location: 0.24),
                 .init(color: .clear, location: 0.5),
-                .init(color: Color(hex: 0x060709, opacity: 0.35), location: 0.72),
-                .init(color: Color(hex: 0x060709, opacity: 0.88), location: 1),
+                .init(color: Palette.bg.opacity(0.35), location: 0.72),
+                .init(color: Palette.bg, location: 0.99),
             ], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea(edges: [.top, .horizontal])
             .allowsHitTesting(false)
@@ -209,6 +212,7 @@ struct CatchView: View {
                         controls
                             .frame(maxWidth: 460)
                             .padding(.top, 16)
+                            .padding(.bottom, 12)
                         Spacer(minLength: 12)
                     }
                     .frame(maxWidth: .infinity)
@@ -237,7 +241,8 @@ struct CatchView: View {
                 .ignoresSafeArea(edges: [.top, .horizontal])
                 .allowsHitTesting(false)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Palette.bg.ignoresSafeArea())
+        .background { LocationTap(live: live) }
         .environment(\.overCamera, true)
         .onAppear {
             LaunchTiming.mark("catch")
@@ -285,7 +290,6 @@ struct CatchView: View {
             }
         }
         // Using a control is using the camera.
-        .onChange(of: camera.zoom) { rest.poke() }
         .onChange(of: camera.torchOn) { rest.poke() }
         .onChange(of: mode) { rest.poke() }
         .onChange(of: rapid) { rest.poke() }
@@ -320,7 +324,6 @@ struct CatchView: View {
                 live.stop("camera")
             }
         }
-        .onChange(of: LocationService.shared.latest) { live.locationMoved() }
         // A photo shared from another app (Photos, Lightroom…): caught like an imported one.
         .onChange(of: router.sharedPhotos, initial: true) { takeShared() }
         // Shots from the Lock Screen camera: dealt out like a rapid fire burst.
@@ -463,17 +466,22 @@ struct CatchView: View {
 
     private var resting: some View {
         ZStack {
-            Color(hex: 0x0E1013)
+            Palette.bg
             let sign = VStack(spacing: 14) {
                 Image(systemName: "moon.zzz")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Palette.faint)
                 Mono("THE CAMERA IS RESTING", size: 11, color: Palette.sub)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
             }
             if tall {
                 FoldSplit { sign } bottom: { Color.clear }
             } else {
                 sign.rotationEffect(.degrees(turn))
+                    .animation(.spring(response: 0.45, dampingFraction: 0.86), value: turn)
+                    .padding(.top, portraitOverlayTopPadding)
+                    .padding(.bottom, portraitOverlayBottomPadding)
                     .padding(.trailing, wide ? Self.sideColumn : 0)
             }
         }
@@ -482,6 +490,17 @@ struct CatchView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Wake the camera")
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var portraitOverlayTopPadding: CGFloat {
+        guard !wide, !tall else { return 0 }
+        return max(upperGlobal.minY - finderFrame.minY, 0) + 72
+    }
+
+    private var portraitOverlayBottomPadding: CGFloat {
+        guard !wide, !tall else { return 0 }
+        guard finderFrame.height > 0, upperGlobal.height > 0 else { return 180 }
+        return max(finderFrame.maxY - upperGlobal.maxY, 150)
     }
 
     @ViewBuilder private var viewfinder: some View {
@@ -506,6 +525,7 @@ struct CatchView: View {
             })
             .simultaneousGesture(MagnifyGesture()
                 .onChanged { v in
+                    rest.poke()
                     let start = pinchStart ?? camera.zoom
                     if pinchStart == nil { pinchStart = start }
                     let before = camera.zoom
@@ -515,10 +535,10 @@ struct CatchView: View {
                 }
                 .onEnded { _ in pinchStart = nil })
         case .idle:
-            Color.black
+            Palette.bg
         case .denied, .unavailable, .interrupted, .failed:
             ZStack {
-                Color(hex: 0x0E1013)
+                Palette.bg
                 // Centred on the brackets: clear of the side column on a wide screen, above
                 // the fold on a tall one.
                 if tall {
@@ -526,6 +546,9 @@ struct CatchView: View {
                 } else {
                     noCamera
                         .rotationEffect(.degrees(turn))
+                        .animation(.spring(response: 0.45, dampingFraction: 0.86), value: turn)
+                        .padding(.top, portraitOverlayTopPadding)
+                        .padding(.bottom, portraitOverlayBottomPadding)
                         .padding(.trailing, wide ? Self.sideColumn : 0)
                 }
             }
@@ -539,24 +562,53 @@ struct CatchView: View {
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(Palette.faint)
             Mono(noCameraText, size: 11, color: Palette.sub)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
             if camera.status == .denied {
-                Button("Open Settings") {
+                Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                } label: {
+                    Text("Open Settings")
+                        .font(TaborFont.grotesk(14, 600))
+                        .foregroundStyle(Palette.yellow)
+                        .padding(.horizontal, 20)
+                        .frame(height: 44)
+                        .controlGlass(Capsule(), interactive: true)
                 }
-                .font(TaborFont.grotesk(14, 600))
-                .tint(Palette.yellow)
+                .buttonStyle(StickerPressStyle())
             }
             if camera.status == .failed {
-                Button("Try again") { Task { await camera.retry() } }
-                    .font(TaborFont.grotesk(14, 600))
-                    .tint(Palette.yellow)
+                Button {
+                    Task { await camera.retry() }
+                } label: {
+                    Text("Try again")
+                        .font(TaborFont.grotesk(14, 600))
+                        .foregroundStyle(Palette.yellow)
+                        .padding(.horizontal, 20)
+                        .frame(height: 44)
+                        .controlGlass(Capsule(), interactive: true)
+                }
+                .buttonStyle(StickerPressStyle())
             }
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Mono("IMPORT A PHOTO INSTEAD", size: 11, weight: 600, color: Palette.bg)
-                    .padding(.vertical, 9)
-                    .padding(.horizontal, 14)
-                    .background(Palette.yellow, in: Capsule())
+            let importPill = Text(String(localized: "IMPORT A PHOTO INSTEAD").sentenceCased)
+                .font(TaborFont.grotesk(14, 700))
+                .foregroundStyle(Palette.bg)
+                .padding(.horizontal, 20)
+                .frame(height: 44)
+                .background(Palette.yellow, in: Capsule())
+            Group {
+                if rapid {
+                    PhotosPicker(selection: $pickerItems, maxSelectionCount: 30, selectionBehavior: .ordered, matching: .images) {
+                        importPill
+                    }
+                } else {
+                    PhotosPicker(selection: $pickerItem, matching: .images) {
+                        importPill
+                    }
+                }
             }
+            .buttonStyle(StickerPressStyle())
+            .disabled(capturing || finishing)
         }
     }
 
@@ -591,12 +643,14 @@ struct CatchView: View {
     private var spottingLabel: some View {
         HStack(spacing: 8) {
             // Short, beside the toggle and the modes on a 390 pt phone in Polish.
-            Mono(rapid ? "RAPID" : "SPOTTING", size: 12, spacing: 0.16, color: rapid ? Palette.yellow : .white.opacity(0.8))
+            Mono(rapid ? "RAPID" : "SPOTTING", size: 12, spacing: 0.16, color: rapid ? Palette.yellow : .white.opacity(0.85))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .contentTransition(.opacity)
             if debugMode {
                 Mono("DEBUG", size: 9.5, weight: 700, spacing: 0.1, color: .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .padding(.vertical, 3)
                     .padding(.horizontal, 6)
                     .background(Palette.red, in: RoundedRectangle(cornerRadius: 4))
@@ -618,41 +672,54 @@ struct CatchView: View {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { mode = m }
                         camera.mode = m
                     } label: {
-                        Mono(m.name, size: 11.5, weight: 600, spacing: 0.1,
-                             color: on ? Palette.bg : .white.opacity(0.72))
-                            .padding(.vertical, 7)
+                        Text(m.name.sentenceCased)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(on ? Palette.bg : .white.opacity(0.78))
+                            .lineLimit(1)
                             .padding(.horizontal, 12)
+                            .frame(height: 30)
                             .background {
                                 if on { Capsule().fill(Palette.yellow).matchedGeometryEffect(id: "mode", in: modePill) }
                             }
                             .contentShape(Capsule())
+                            .hitArea(top: 6, bottom: 6, sides: 2)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(3)
-            .glass(Capsule())
+            .frame(height: Self.barHeight)
+            .controlGlass(Capsule(), interactive: true)
             .fixedSize()
         }
     }
 
     private var hintPill: some View {
+        hintCapsule(fitting: nil)
+            .padding(.horizontal, 20)
+    }
+
+    /// The hint pill; given a width, kept to one line within it, the words shrinking to fit.
+    private func hintCapsule(fitting width: CGFloat?) -> some View {
         let text = toast ?? hint
         return HStack(spacing: 7) {
-            LiveDot(color: .white, glows: false, breathing: true)
+            LiveDot(color: .white, glows: false, breathing: camera.status == .running && !asleep && draft == nil && cards == nil)
                 .frame(width: 5.5, height: 5.5)
             Text(text)
                 .font(TaborFont.mono(10.5, 500))
                 .em(0.12, size: 10.5)
                 .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .contentTransition(.opacity)
         }
         .padding(.vertical, 6)
         .padding(.leading, 10)
         .padding(.trailing, 12)
-        .glass(Capsule())
+        .controlGlass(Capsule())
         .animation(.easeInOut(duration: 0.2), value: text)
+        .frame(maxWidth: width)
     }
 
     // A 3:2 landscape frame, like a photo: the shot is cropped to it.
@@ -689,7 +756,11 @@ struct CatchView: View {
         GeometryReader { g in
             let side = turn != 0
             let size = side ? CGSize(width: g.size.height, height: g.size.width) : g.size
-            let box = Self.bracketBox(in: size, side: side)
+            // On its side the hint goes up in SPOTTING's row, centred, if that leaves it room
+            // enough clear of SPOTTING (most phones); on a narrow one, in a row of its own.
+            let besideRoom = size.width - 2 * (20 + spottingWidth + 12)
+            let beside = side && besideRoom >= Self.hintBesideMin
+            let box = Self.bracketBox(in: size, side: side, hintBeside: beside)
             // One of each piece, whichever way the phone is held, each placed for it: turning
             // the phone slides them from one place to the other instead of swapping layouts.
             ZStack(alignment: .topLeading) {
@@ -698,6 +769,7 @@ struct CatchView: View {
                     .position(x: box.midX, y: box.midY)
 
                 spottingLabel
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { spottingWidth = $0 }
                     .frame(height: Self.barHeight)
                     .frame(maxWidth: side ? 160 : max(size.width - 48 - modesWidth, 60), alignment: .leading)
                     .padding(.top, 6)
@@ -712,10 +784,11 @@ struct CatchView: View {
                                   : EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: 20))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: side ? .bottomLeading : .topTrailing)
 
-                // Under the bar, centred over the brackets, whichever way the phone is held.
-                hintPill
+                // Centred over the brackets, whichever way the phone is held. Kept to one line within
+                // the available width so long Polish hints/toasts never overflow the edges.
+                hintCapsule(fitting: max(beside ? besideRoom : size.width - 40, 0))
                     .frame(height: Self.barHeight)
-                    .padding(.top, Self.hintTop(side: side))
+                    .padding(.top, Self.hintTop(side: side, beside: beside))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .frame(width: size.width, height: size.height)
@@ -733,16 +806,23 @@ struct CatchView: View {
     /// The header rows' height: SPOTTING, the modes, and the hint pill's slot.
     private static let barHeight: CGFloat = 36
 
-    /// The hint's slot. Upright, under SPOTTING and the modes; on its side, up in SPOTTING's
-    /// row by the screen's edge, centred, so the brackets below get that height too.
-    private static func hintTop(side: Bool) -> CGFloat { side ? 6 : 6 + barHeight + 8 }
+    /// The hint's slot. Upright, under SPOTTING and the modes. On its side, up in SPOTTING's
+    /// row by the screen's edge, so the brackets below get that height too; or, where that
+    /// row is too narrow, just under it.
+    private static func hintTop(side: Bool, beside: Bool) -> CGFloat {
+        side ? (beside ? 6 : 6 + barHeight) : 6 + barHeight + 8
+    }
+
+    /// The least room beside SPOTTING the hint takes before it gets a row of its own: about
+    /// the shortest hint, at the smallest size it shrinks to.
+    private static let hintBesideMin: CGFloat = 200
 
     /// Where the 3:2 brackets go in `upper`'s area, as laid out before it's turned. Upright:
     /// as wide as the screen allows, centred below the header. On its side: from just under
     /// the hint down to just above the modes in the corner, as big as that leaves room for.
     /// (A 402 × 874 pt iPhone held sideways: about 444 × 296 pt, the hint centred over it.)
-    private static func bracketBox(in size: CGSize, side: Bool) -> CGRect {
-        let top = hintTop(side: side) + barHeight + (side ? 8 : 12)
+    private static func bracketBox(in size: CGSize, side: Bool, hintBeside: Bool) -> CGRect {
+        let top = hintTop(side: side, beside: hintBeside) + barHeight + (side ? 8 : 12)
         let bottom: CGFloat = side ? size.height - 10 - barHeight - 10 : size.height - 12
         let room = max(bottom - top, 40)
         let width = min(size.width - 40, room * 3 / 2)
@@ -776,11 +856,11 @@ struct CatchView: View {
 
     private var controls: some View {
         VStack(spacing: 16) {
-            HStack {
+            HStack(spacing: 0) {
                 geotagToggle
-                Spacer()
-                if showsZoom { zoomBar() }
-                Spacer()
+                Spacer(minLength: 4)
+                if showsZoom { CatchZoomBar(camera: camera, turn: turn) { rest.poke() } }
+                Spacer(minLength: 4)
                 galleryToggle
             }
 
@@ -801,12 +881,12 @@ struct CatchView: View {
         VStack(spacing: 0) {
             geotagToggle
             Spacer(minLength: 12)
-            VStack(spacing: 18) {
+            VStack(spacing: 12) {
                 torch
-                if showsZoom { zoomBar(vertical: true) }
+                if showsZoom { CatchZoomBar(camera: camera, turn: turn, vertical: true) { rest.poke() } }
             }
             shutter
-                .padding(.vertical, 24)
+                .padding(.vertical, 14)
             importOrStack
             Spacer(minLength: 12)
             galleryToggle
@@ -816,9 +896,9 @@ struct CatchView: View {
         .frame(maxHeight: .infinity)
         // Darker towards the edge, so the controls read over a bright street.
         .background {
-            LinearGradient(colors: [Color(hex: 0x060709, opacity: 0), Color(hex: 0x060709, opacity: 0.7)],
+            LinearGradient(colors: [Palette.bg.opacity(0), Palette.bg.opacity(0.7)],
                            startPoint: .leading, endPoint: .trailing)
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: [.top, .trailing])
                 .allowsHitTesting(false)
         }
     }
@@ -857,13 +937,16 @@ struct CatchView: View {
             .contentTransition(.symbolEffect(.replace))
             .rotationEffect(.degrees(turn))
             .frame(width: 50, height: 50)
-            .glass(Circle())
+            .controlGlass(Circle(), interactive: true)
     }
 
     /// The import button, or once rapid fire has shots waiting, the stack of them: tap it
     /// to finish and deal them out.
-    @ViewBuilder private var importOrStack: some View {
-        if router.burst.isEmpty { importButton } else { burstStack }
+    private var importOrStack: some View {
+        Group {
+            if router.burst.isEmpty { importButton } else { burstStack }
+        }
+        .frame(width: 60)
     }
 
     private var burstStack: some View {
@@ -899,9 +982,13 @@ struct CatchView: View {
                         .offset(x: 8, y: -6)
                         .contentTransition(.numericText())
                 }
-                Mono("FINISH", size: 9.5, weight: 600, spacing: 0.12, color: .white.opacity(0.85))
+                Text("Finish")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            // The pile and its FINISH turn together, as one label.
+            // The pile and its Finish label turn together, as one label.
             .rotationEffect(.degrees(turn))
             .opacity(finishing ? 0.5 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: burst.count)
@@ -921,12 +1008,12 @@ struct CatchView: View {
         } label: {
             Image(systemName: "square.stack.3d.down.right.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(rapid ? Palette.bg : .white.opacity(0.72))
+                .foregroundStyle(rapid ? Palette.bg : .white.opacity(0.78))
                 .frame(width: 36, height: 36)
-                .background(Palette.yellow.opacity(rapid ? 1 : 0), in: Circle())
-                .glass(Circle())
+                .controlGlass(Circle(), tint: rapid ? Palette.yellow : nil, interactive: true)
+                .hitArea(top: 6, bottom: 6, sides: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StickerPressStyle())
         .accessibilityLabel("Rapid fire")
         .accessibilityValue(rapid ? "On" : "Off")
     }
@@ -949,7 +1036,7 @@ struct CatchView: View {
         }
         .buttonStyle(ShutterStyle(pressed: $shutterDown))
         .disabled(capturing || camera.status != .running)
-        .opacity(camera.status == .running ? 1 : 0.4)
+        .opacity(camera.status != .running ? 0.4 : asleep ? 0.55 : 1)
         .accessibilityLabel("Catch")
     }
 
@@ -964,49 +1051,13 @@ struct CatchView: View {
                 .contentTransition(.symbolEffect(.replace))
                 .rotationEffect(.degrees(turn))
                 .frame(width: 50, height: 50)
-                .background(Palette.yellow.opacity(camera.torchOn ? 1 : 0), in: Circle())
-                .glass(Circle())
+                .controlGlass(Circle(), tint: camera.torchOn ? Palette.yellow : nil, interactive: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StickerPressStyle())
+        .frame(width: 60)
         .opacity(camera.hasTorch ? 1 : 0.35)
         .disabled(!camera.hasTorch)
         .accessibilityLabel("Torch")
-    }
-
-    /// One button per lens, like the Camera app: the active one shows the exact zoom.
-    private func zoomBar(vertical: Bool = false) -> some View {
-        let stops = camera.zoomStops
-        let active = stops.last { camera.zoom >= $0 - 0.05 } ?? stops.first!
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            ForEach(stops, id: \.self) { s in
-                let on = s == active
-                Button {
-                    guard abs(camera.zoom - s) > 0.01 else { return }
-                    Haptics.shared.tick()
-                    camera.setZoom(s, smooth: true)
-                } label: {
-                    Text(on ? Self.zoomLabel(camera.zoom) + "×" : Self.zoomLabel(s))
-                        .font(TaborFont.mono(on ? 12 : 11, on ? 700 : 500))
-                        .foregroundStyle(on ? Palette.bg : .white.opacity(0.8))
-                        .fixedSize()
-                        .rotationEffect(.degrees(turn))
-                        .frame(minWidth: on ? 44 : 34, minHeight: on ? 34 : 30)
-                        .padding(.horizontal, on ? 4 : 0)
-                        .background(on ? Palette.yellow : Color.clear, in: Capsule())
-                        .contentTransition(.numericText())
-                        // Taller targets than they look; less below, where the shutter's is.
-                        .hitArea(top: 12, bottom: 6, sides: 4)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Zoom \(Self.zoomLabel(s)) times")
-            }
-        }
-        .padding(3)
-        .glass(Capsule())
-        .animation(.snappy(duration: 0.2), value: active)
-        .opacity(camera.controlsFullscreen ? 0 : 1)
-        .animation(.easeOut(duration: 0.2), value: camera.controlsFullscreen)
     }
 
     /// "0.5", "1", "2.4", "5".
@@ -1030,12 +1081,12 @@ struct CatchView: View {
                 .contentTransition(.symbolEffect(.replace))
                 .rotationEffect(.degrees(turn))
                 .frame(width: 36, height: 36)
-                .glass(Circle())
+                .controlGlass(Circle(), interactive: true)
                 .overlay(Circle().stroke(Palette.green.opacity(isOn ? 0.35 : 0)))
-                .frame(width: 50)
+                .hitArea(top: 6, bottom: 6, sides: 6)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name.capitalized)
+        .accessibilityLabel(name.sentenceCased)
         .accessibilityValue(isOn ? "On" : "Off")
     }
 
@@ -1076,28 +1127,32 @@ struct CatchView: View {
         if live.fresh(maxAge: 20) == nil { Task { await live.refresh() } }
         Haptics.shared.shutter()
         withAnimation(.easeOut(duration: 0.06)) { flash = true }
-        let data = await camera.capture()
+        // The brackets as they were at the shutter: they slide about if the phone turns now.
+        let bracketsAtShutter = bracketGlobal, finderAtShutter = finderFrame
+        let photo = await camera.capture()
         withAnimation(.easeOut(duration: 0.35)) { flash = false }
         let record = DebugRecord.begin(source: "camera", mode: mode)
-        let angle = Double(camera.captureAngle), torch = camera.torchOn, pressure = camera.pressure
+        // The angle the photo was actually taken at, not the one now.
+        let angle = Double(photo.angle), torch = camera.torchOn, pressure = camera.pressure
         record?.update {
             $0.captureAngle = angle
             $0.torch = torch
             $0.pressure = pressure
         }
-        guard var data else {
+        guard var data = photo.data else {
             let why = camera.lastCaptureError ?? "unknown"
             record?.update { $0.error = "capture failed: \(why)" }
             Haptics.shared.nope()
             return
         }
-        // Keep only what's inside the brackets (plus a little breathing room): upright, or on a
-        // phone held on its side, where the brackets turned with it. A foldable held sideways
-        // doesn't turn them, and keeps the whole landscape frame as before.
-        let sideways = (angle == 0 || angle == 180) && turn != 0
-        if angle == 90 || sideways, bracketGlobal.width > 0, finderFrame.width > 0 {
-            let size = finderFrame.size
-            let brackets = bracketGlobal.offsetBy(dx: -finderFrame.minX, dy: -finderFrame.minY)
+        // Keep only what's inside the brackets (plus a little breathing room), turned with the
+        // photo: on a phone, whichever way it's held (`Viewfinder.region` maps what the screen
+        // showed onto the photo for each angle). A foldable held any way but upright keeps the
+        // whole frame, as before: its brackets don't turn.
+        let cropsTurned = !wide && !tall && (angle == 0 || angle == 180 || angle == 270)
+        if angle == 90 || cropsTurned, bracketsAtShutter.width > 0, finderAtShutter.width > 0 {
+            let size = finderAtShutter.size
+            let brackets = bracketsAtShutter.offsetBy(dx: -finderAtShutter.minX, dy: -finderAtShutter.minY)
             let frame = brackets.insetBy(dx: -brackets.width * 0.04, dy: -brackets.height * 0.04)
             let full = data
             if let cropped = await Task.detached(priority: .userInitiated, operation: {
@@ -1288,6 +1343,74 @@ private struct Glass<S: Shape>: ViewModifier {
         }
         .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Watches GPS updates outside `CatchView.body` so location ticks don't re-run the camera UI.
+private struct LocationTap: View {
+    let live: LiveFleetService
+    private let location = LocationService.shared
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: location.latest) { live.locationMoved() }
+    }
+}
+
+/// One button per lens, like the Camera app: the active one shows the exact zoom.
+/// Observes `camera` locally so 60–120 Hz pinch updates don't re-run `CatchView.body`.
+private struct CatchZoomBar: View {
+    let camera: CameraModel
+    let turn: Double
+    var vertical = false
+    let onZoom: () -> Void
+    @Namespace private var zoomPill
+
+    var body: some View {
+        let stops = camera.zoomStops
+        let active = stops.last { camera.zoom >= $0 - 0.05 } ?? stops.first ?? 1
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 4))
+        layout {
+            ForEach(stops, id: \.self) { s in
+                let on = s == active
+                Button {
+                    guard abs(camera.zoom - s) > 0.01 else { return }
+                    Haptics.shared.tick()
+                    camera.setZoom(s, smooth: true)
+                } label: {
+                    Text(on ? CatchView.zoomLabel(camera.zoom) + "×" : CatchView.zoomLabel(s))
+                        .font(TaborFont.mono(on ? 12 : 11, on ? 700 : 500))
+                        .foregroundStyle(on ? Palette.bg : .white.opacity(0.8))
+                        .fixedSize()
+                        .padding(.horizontal, on ? 4 : 0)
+                        .rotationEffect(.degrees(turn))
+                        .frame(minWidth: on ? (turn != 0 ? 42 : 44) : 34,
+                               minHeight: vertical ? (on ? 32 : 28) : (on ? (turn != 0 ? 42 : 34) : 30))
+                        .background {
+                            if on {
+                                Capsule()
+                                    .fill(Palette.yellow)
+                                    .matchedGeometryEffect(id: "zoomPill", in: zoomPill)
+                            }
+                        }
+                        .contentShape(Capsule())
+                        .contentTransition(.numericText())
+                        // Taller targets than they look; less below, where the shutter's is.
+                        .hitArea(top: vertical ? 2 : 10, bottom: vertical ? 2 : 6, sides: vertical ? 10 : 3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Zoom \(CatchView.zoomLabel(s)) times")
+            }
+        }
+        .padding(3)
+        .controlGlass(Capsule(), interactive: true)
+        .animation(.snappy(duration: 0.2), value: active)
+        .animation(.spring(response: 0.45, dampingFraction: 0.86), value: turn)
+        .opacity(camera.controlsFullscreen ? 0 : 1)
+        .animation(.easeOut(duration: 0.2), value: camera.controlsFullscreen)
+        .onChange(of: camera.zoom) { onZoom() }
     }
 }
 

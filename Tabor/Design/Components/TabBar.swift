@@ -25,13 +25,15 @@ enum AppTab: String, CaseIterable {
     }
 }
 
-/// Bottom bar: icon over a mono label, lit in the tab's accent, with a soft glow
-/// under the active icon and a bounce on switch.
+/// Bottom bar: floating Liquid Glass capsule with a sliding selection pill on iOS 26+, or a
+/// frosted bar on older systems, with per-tab accents and a bounce on switch.
 struct TabBar: View {
     @Binding var selection: AppTab
+    var bottomSafeArea: CGFloat = 0
+    var keyboardOpen = false
     /// Tapping the tab you're already on (e.g. BOOK pops back to the index).
     var onReselect: (AppTab) -> Void = { _ in }
-    @Namespace private var glow
+    @Namespace private var pill
     /// Bumped when a tab becomes active, so only that icon bounces (not the one left behind).
     @State private var bounces: [AppTab: Int] = [:]
     /// The tab just tapped, lit before the app has switched to it. A tab opened for the first
@@ -43,9 +45,63 @@ struct TabBar: View {
     @Environment(\.tall) private var tall
 
     var body: some View {
+        Group {
+            if #available(iOS 26, *) {
+                tabRow(floating: true)
+                    .padding(4)
+                    .glassEffect(.regular.tint(Palette.bg.opacity(0.32)).interactive(), in: Capsule())
+                    .padding(.horizontal, 20)
+                    .wideColumn(wide || tall)
+                    .padding(.top, 2)
+                    .padding(.bottom, floatingBottomPadding)
+                    .background {
+                        LinearGradient(stops: [
+                            .init(color: Palette.bg.opacity(0), location: 0),
+                            .init(color: Palette.bg.opacity(0.50), location: 0.38),
+                            .init(color: Palette.bg.opacity(0.85), location: 0.68),
+                            .init(color: Palette.bg.opacity(0.95), location: 1),
+                        ], startPoint: .top, endPoint: .bottom)
+                        .padding(.top, -12)
+                        .ignoresSafeArea(edges: [.bottom, .horizontal])
+                        .allowsHitTesting(false)
+                    }
+            } else {
+                tabRow(floating: false)
+                    .padding(.horizontal, 10)
+                    // Four tabs a thumb's reach apart, not spread across an opened foldable.
+                    .wideColumn(wide || tall)
+                    .padding(.top, 4)
+                    .padding(.bottom, bottomSafeArea == 0 ? 8 : 2)
+                    // Frosted, so whatever scrolls underneath still reads as being there.
+                    .background {
+                        Rectangle().fill(.ultraThinMaterial)
+                            .overlay(Palette.bg.opacity(0.72))
+                            .overlay(alignment: .top) { Rectangle().fill(Palette.hairline).frame(height: 1) }
+                            .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    }
+            }
+        }
+        // Also when the app switches tabs itself (a catch jumping to the book).
+        .onChange(of: lit) { _, new in bounces[new, default: 0] += 1 }
+        .onChange(of: selection) { tapped = nil }
+    }
+
+    private var floatingBottomPadding: CGFloat {
+        if keyboardOpen { return 4 }
+        if bottomSafeArea < 10 { return 10 - bottomSafeArea }
+        return -(max(0, bottomSafeArea - 20))
+    }
+
+    private func tabRow(floating: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { tab in
                 let on = tab == lit
+                let moat = floating ? EdgeInsets(
+                    top: 4,
+                    leading: tab == .catchTab ? 4 : 0,
+                    bottom: 4,
+                    trailing: tab == .me ? 4 : 0
+                ) : EdgeInsets()
                 Button {
                     guard tab != selection else { return onReselect(tab) }
                     HangLog.mark("tab \(tab.rawValue)")
@@ -57,47 +113,42 @@ struct TabBar: View {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { selection = tab }
                     }
                 } label: {
-                    VStack(spacing: 5) {
-                        ZStack {
-                            if on {
-                                Circle()
-                                    .fill(tab.accent.opacity(0.22))
-                                    .frame(width: 34, height: 34)
-                                    .blur(radius: 10)
-                                    .matchedGeometryEffect(id: "glow", in: glow)
-                            }
-                            Image(systemName: tab.symbol)
-                                .font(.system(size: 19, weight: .semibold))
-                                .foregroundStyle(on ? tab.accent : Color.white.opacity(0.3))
-                                .symbolEffect(.bounce.down, value: bounces[tab, default: 0])
-                        }
-                        .frame(height: 24)
-                        Mono(tab.rawValue, size: 10, weight: on ? 600 : 400, spacing: 0.1,
-                             color: on ? tab.accent : Palette.dim)
+                    VStack(spacing: floating ? 3 : 5) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: floating ? 18.5 : 19, weight: .semibold))
+                            .foregroundStyle(on ? tab.accent : Palette.sub)
+                            .symbolEffect(.bounce.down, value: bounces[tab, default: 0])
+                            .frame(height: floating ? 22 : 24)
+                        Text(tab.rawValue.capitalized)
+                            .font(.system(size: floating ? 10.5 : 11, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? tab.accent : Palette.sub)
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 9)
+                    .padding(.vertical, floating ? 7 : 6)
+                    .background {
+                        if floating {
+                            if on {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.11))
+                                    .matchedGeometryEffect(id: "tabPill", in: pill)
+                            }
+                        } else {
+                            Capsule()
+                                .fill(on ? tab.accent.opacity(0.14) : .clear)
+                                .padding(.horizontal, 2)
+                        }
+                    }
+                    .padding(.top, floating ? 0 : 2)
+                    .padding(moat)
                     .contentShape(Rectangle())
+                    .padding(EdgeInsets(top: -moat.top, leading: -moat.leading, bottom: -moat.bottom, trailing: -moat.trailing))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.rawValue.capitalized)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 10)
-        // Four tabs a thumb's reach apart, not spread across an opened foldable.
-        .wideColumn(wide || tall)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
-        // Frosted, so whatever scrolls underneath still reads as being there.
-        .background {
-            Rectangle().fill(.ultraThinMaterial)
-                .overlay(Palette.bg.opacity(0.72))
-                .overlay(alignment: .top) { Rectangle().fill(Palette.hairline).frame(height: 1) }
-                .ignoresSafeArea(edges: [.bottom, .horizontal])
-        }
-        // Also when the app switches tabs itself (a catch jumping to the book).
-        .onChange(of: lit) { _, new in bounces[new, default: 0] += 1 }
-        .onChange(of: selection) { tapped = nil }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: lit)
     }
 }
