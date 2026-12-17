@@ -12,7 +12,7 @@ private func big(_ size: CGFloat) -> Font { TaborFont.grotesk(size, 700) }
 struct WidgetKey: View {
     let text: String
     var color: Color = WidgetPalette.sub
-    var size: CGFloat = 9
+    var size: CGFloat = 10
 
     var body: some View {
         // Shrinks a touch rather than cut a long translation ("NAJLEPSZA SERIA").
@@ -151,7 +151,7 @@ struct StatsWidgetView: View {
                 VStack(spacing: 1) {
                     Text(sharePercent(s.fleetShare)).font(TaborFont.mono(18, 700)).foregroundStyle(WidgetPalette.yellow)
                         .minimumScaleFactor(0.6).lineLimit(1)
-                    WidgetKey(text: String(localized: "OF FLEET"), size: 8)
+                    WidgetKey(text: String(localized: "OF FLEET"), size: 9)
                 }
                 .padding(.horizontal, 10)
             }
@@ -159,7 +159,7 @@ struct StatsWidgetView: View {
             Spacer(minLength: 4)
             (Text(snapshot.caught.formatted()).foregroundStyle(WidgetPalette.ink)
                 + Text(" / \(snapshot.fleet.formatted())").foregroundStyle(WidgetPalette.sub))
-                .font(TaborFont.mono(11, 700))
+                .font(TaborFont.mono(12, 700))
         }
     }
 
@@ -182,7 +182,7 @@ struct StatsWidgetView: View {
                         .padding(.top, 6)
                     WidgetKey(text: String(localized: "CATCHES"), color: WidgetPalette.ink)
                 }
-                .frame(width: 116, alignment: .leading)
+                .frame(width: 106, alignment: .leading)
                 Grid(horizontalSpacing: 1, verticalSpacing: 1) {
                     GridRow { tile(tiles[0]); tile(tiles[1]) }
                     GridRow { tile(tiles[2]); tile(tiles[3]) }
@@ -199,7 +199,7 @@ struct StatsWidgetView: View {
     private func tile(_ t: (String, String, Color)) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(t.0).font(TaborFont.mono(16, 700)).foregroundStyle(t.2).lineLimit(1).minimumScaleFactor(0.7)
-            WidgetKey(text: t.1, size: 8.5)
+            WidgetKey(text: t.1, size: 9.5)
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 6)
@@ -207,63 +207,67 @@ struct StatsWidgetView: View {
         .background(WidgetPalette.card)
     }
 
+    /// The gaps and the chart share whatever height is left.
     private var large: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("TABOR").font(TaborFont.mono(11, 700)).tracking(2).foregroundStyle(WidgetPalette.ink)
-                Spacer()
-                WidgetKey(text: s.label)
-            }
-            HStack(alignment: .bottom) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .lastTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(s.catches.formatted()).font(big(56)).tracking(-2).foregroundStyle(WidgetPalette.ink)
+                    Text(s.catches.formatted()).font(big(54)).tracking(-2).foregroundStyle(WidgetPalette.ink)
                         .minimumScaleFactor(0.5).lineLimit(1)
-                    WidgetKey(text: String(localized: "CATCHES"), color: WidgetPalette.ink)
+                        .padding(.vertical, -6)
+                    WidgetKey(text: [String(localized: "CATCHES"), s.label].filter { !$0.isEmpty }.joined(separator: " · "), color: WidgetPalette.ink, size: 10)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(sharePercent(s.fleetShare, signed: !isAll)).font(TaborFont.mono(22, 700)).foregroundStyle(WidgetPalette.yellow)
-                    WidgetKey(text: String(localized: "OF THE FLEET"))
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(sharePercent(s.fleetShare, signed: !isAll)).font(TaborFont.mono(23, 700)).foregroundStyle(WidgetPalette.yellow)
+                        .lineLimit(1)
+                    WidgetKey(text: String(localized: "OF THE FLEET"), size: 10)
                 }
             }
+            Spacer(minLength: 8)
             HStack(spacing: 1) {
                 box(isAll ? s.vehicles : s.newVehicles, isAll ? String(localized: "VEHICLES") : String(localized: "NEW VEHICLES"))
                 box(isAll ? s.models : s.newModels, isAll ? String(localized: "MODELS") : String(localized: "NEW MODELS"))
                 box(s.lines, String(localized: "LINES"))
             }
             .background(Color.white.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Spacer(minLength: 8)
             if !s.topModels.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    WidgetKey(text: String(localized: "TOP MODELS"))
+                VStack(alignment: .leading, spacing: 6) {
+                    WidgetKey(text: String(localized: "TOP MODELS"), size: 9.5)
                     // By place, not by name: both Conecto G models can make the top three, and
                     // each row needs an id of its own.
                     ForEach(Array(s.topModels.enumerated()), id: \.offset) { _, m in
-                        HStack(spacing: 8) {
-                            Text(m.name).font(TaborFont.grotesk(12.5, 700)).foregroundStyle(WidgetPalette.ink)
-                                .lineLimit(1).minimumScaleFactor(0.75).frame(width: 148, alignment: .leading)
+                        HStack(spacing: 10) {
+                            Text(m.name).font(TaborFont.grotesk(13.5, 700)).foregroundStyle(WidgetPalette.ink)
+                                .lineLimit(1).minimumScaleFactor(0.75).frame(width: 160, alignment: .leading)
                             bar(Double(m.count) / Double(max(s.topModels[0].count, 1)), color: WidgetPalette.tier(m.tier))
-                            Text("\(m.count)").font(TaborFont.mono(11, 700)).foregroundStyle(WidgetPalette.ink)
-                                .frame(width: 24, alignment: .trailing)
+                            Text("\(m.count)").font(TaborFont.mono(13, 700)).foregroundStyle(WidgetPalette.ink)
+                                .lineLimit(1).minimumScaleFactor(0.6).frame(width: 30, alignment: .trailing)
                         }
                     }
                 }
+                // On a narrow phone the chart gives way, not the text (it shrank to fit).
+                .fixedSize(horizontal: false, vertical: true)
             }
-            // Fills what's left, so the large widget has no hole whatever the counts.
-            WidgetBars(values: s.bars, spacing: 3).frame(minHeight: 14, maxHeight: .infinity).layoutPriority(-1)
+            Spacer(minLength: 8)
+            WidgetBars(values: s.bars, spacing: 3).frame(minHeight: 14, maxHeight: s.topModels.isEmpty ? .infinity : 34)
             if let r = s.rarest {
-                Divider().overlay(Color.white.opacity(0.07))
-                HStack(spacing: 10) {
+                Spacer(minLength: 8)
+                Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+                Spacer(minLength: 8)
+                HStack(spacing: 12) {
                     WidgetPicture(image: r.image, cutout: r.cutout, number: r.number, tier: r.tier, tag: 0)
-                        .frame(width: 62, height: 40)
-                    VStack(alignment: .leading, spacing: 1) {
-                        WidgetKey(text: String(localized: "RAREST · \(WidgetPalette.tierName(r.tier))"), color: WidgetPalette.tier(r.tier))
-                        Text("#\(FleetNumber.label(r.number)) \(r.model)").font(TaborFont.grotesk(13, 700))
-                            .foregroundStyle(WidgetPalette.ink).lineLimit(1)
+                        .frame(width: 64, height: 40)
+                    VStack(alignment: .leading, spacing: 2) {
+                        WidgetKey(text: String(localized: "RAREST · \(WidgetPalette.tierName(r.tier))"), color: WidgetPalette.tier(r.tier), size: 9.5)
+                        Text("#\(FleetNumber.label(r.number)) \(r.model)").font(TaborFont.grotesk(14.5, 700))
+                            .foregroundStyle(WidgetPalette.ink).lineLimit(1).minimumScaleFactor(0.75)
                     }
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
                     if let owned = r.owned, let fleet = r.fleet {
-                        Text("\(owned)/\(fleet)").font(TaborFont.mono(11, 700)).foregroundStyle(WidgetPalette.tier(r.tier))
+                        Text("\(owned)/\(fleet)").font(TaborFont.mono(12.5, 700)).foregroundStyle(WidgetPalette.tier(r.tier))
                     }
                 }
             }
@@ -272,11 +276,13 @@ struct StatsWidgetView: View {
 
     private func box(_ value: Int, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(value.formatted()).font(TaborFont.mono(15, 700)).foregroundStyle(WidgetPalette.ink)
-            WidgetKey(text: label, size: 8)
+            Text(value.formatted()).font(TaborFont.mono(18, 700)).foregroundStyle(WidgetPalette.ink)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            WidgetKey(text: label, size: 9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 9)
         .background(WidgetPalette.card)
     }
 
@@ -339,10 +345,12 @@ struct MemoryWidgetView: View {
         VStack(alignment: .leading, spacing: 4) {
             WidgetKey(text: Self.headline(m.kind, short: true), color: WidgetPalette.yellow)
             if m.image != nil {
-                WidgetPicture(image: m.image, cutout: m.cutout, number: m.number, tier: m.tier, tag: 9)
+                WidgetPicture(image: m.image, cutout: m.cutout, number: m.number, tier: m.tier, tag: 10)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(m.model).font(TaborFont.grotesk(13, 700)).foregroundStyle(WidgetPalette.ink).lineLimit(1)
-                    WidgetKey(text: [day(m.date), m.line.map { String(localized: "LINE \($0)") }].compactMap { $0 }.joined(separator: " · "))
+                    Text(m.model).font(TaborFont.grotesk(13, 700)).foregroundStyle(WidgetPalette.ink)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                    // No weekday: with one, "PON., 16 LIS · LINIA 217" is cut on a 390 pt phone.
+                    WidgetKey(text: [m.date.formatted(.dateTime.day().month(.abbreviated)).uppercased(), m.line.map { String(localized: "LINE \($0)") }].compactMap { $0 }.joined(separator: " · "))
                 }
             } else {
                 numberArt(m, size: 36)
@@ -366,7 +374,7 @@ struct MemoryWidgetView: View {
                 WidgetKey(text: Self.headline(m.kind, short: false), color: WidgetPalette.yellow)
                 Text(m.model).font(TaborFont.grotesk(16, 700)).foregroundStyle(WidgetPalette.ink)
                     .lineLimit(2).minimumScaleFactor(0.85).padding(.top, 3)
-                Text("\(day(m.date)) · \(time(m.date))").font(TaborFont.mono(10.5, 500)).foregroundStyle(WidgetPalette.routeInk)
+                Text("\(day(m.date)) · \(time(m.date))").font(TaborFont.mono(11, 500)).foregroundStyle(WidgetPalette.routeInk)
                 Spacer(minLength: 4)
                 if let line = m.line { WidgetKey(text: String(localized: "LINE \(line)"), color: WidgetPalette.routeInk) }
                 if let place = placeLine(m) { iconLine("mappin.and.ellipse", place) }
@@ -422,8 +430,8 @@ struct MemoryWidgetView: View {
 
     private func box(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(TaborFont.mono(14, 700)).foregroundStyle(WidgetPalette.ink).lineLimit(1).minimumScaleFactor(0.7)
-            WidgetKey(text: label, size: 8)
+            Text(value).font(TaborFont.mono(17, 700)).foregroundStyle(WidgetPalette.ink).lineLimit(1).minimumScaleFactor(0.7)
+            WidgetKey(text: label, size: 9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -442,8 +450,8 @@ struct MemoryWidgetView: View {
 
     private func iconLine(_ symbol: String, _ text: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 12)
-            Text(text).font(TaborFont.mono(10, 500)).lineLimit(1).minimumScaleFactor(0.8)
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 13)
+            Text(text).font(TaborFont.mono(11, 500)).lineLimit(1).minimumScaleFactor(0.8)
         }
         .foregroundStyle(WidgetPalette.sub)
     }
