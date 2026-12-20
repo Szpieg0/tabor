@@ -15,7 +15,7 @@ enum SupportCopy {
         String(localized: "TABOR costs about 55 zł a month to run: the server behind HUNT's live map and Apple's developer fee. It's free with no ads, so tips are what keep it going.")
     }
     static var perks: String {
-        String(localized: "Any tip puts a heart next to ME, unlocks three extra app icons and a gold rim on the cards you share.")
+        String(localized: "Any tip puts a heart next to ME, unlocks six extra app icons and a gold rim on the cards you share.")
     }
 }
 
@@ -200,8 +200,8 @@ struct TipRows: View {
     }
 }
 
-/// Settings › Support TABOR: three tips. Any tip unlocks three extra app icons (#62); badges and
-/// everything else stay free.
+/// Settings › Support TABOR: three tips. Any tip unlocks six extra app icons (#62), the bigger two
+/// a holographic one as well; badges and everything else stay free.
 struct TipJarSection: View {
     @State private var checkout = TipCheckout()
     @State private var restoring = false
@@ -221,6 +221,7 @@ struct TipJarSection: View {
             Text("Support TABOR")
         } footer: {
             Text(SupportCopy.cost) + Text(" ") + Text(SupportCopy.perks)
+                + Text(" ") + Text("The bigger two unlock a holographic icon too.")
                 + Text(" ") + Text("Badges and everything else stay free.")
         }
         .task { await TipJar.shared.load() }

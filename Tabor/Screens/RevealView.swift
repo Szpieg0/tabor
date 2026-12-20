@@ -69,6 +69,9 @@ struct RevealView: View {
     /// Which of a burst card's shots is showing, once you've switched (`step.shown` until then).
     @State private var shotPicked: Int?
     @State private var switchingShot = false
+    /// The number and model came from moving CROP's frame on this shot, which can find another
+    /// vehicle: they belong to this photo, not to the card's other shots.
+    @State private var reframed = false
 
     private let catalog = Fleet.catalog
     // Rapid fire is about pace: a shorter hold than a single catch's.
@@ -353,6 +356,8 @@ struct RevealView: View {
                             .hitArea(top: 4, bottom: 4, sides: 4)
                     }
                     .buttonStyle(StickerPressStyle())
+                    // Once it's going into the book, a skip would deal the next card a second time.
+                    .disabled(stuck || sticking)
                 }
                 .padding(.top, 8)
                 .padding(.horizontal, 26)
@@ -461,7 +466,10 @@ struct RevealView: View {
         .onDisappear { if step == nil { router.revealGone() } }
         .task {
             guard let tag = draft.geotag else { return }
-            placed = await tag.value
+            let place = await tag.value
+            // A burst card may have switched to another shot, and its place, meanwhile.
+            guard draft.geotag == tag else { return }
+            placed = place
             placeKnown = true
         }
         .task {
@@ -535,6 +543,7 @@ struct RevealView: View {
                 next.modelPickedByHand = draft.modelPickedByHand
             }
         }
+        if case .frame = pick { reframed = true }
         draft = next
         skipEdit = editKey != before
         replayReveal()
@@ -1034,6 +1043,18 @@ struct RevealView: View {
         Haptics.shared.tick()
         shotPicked = i
         let typedLine = (draft.line ?? "") != (draft.autoLine ?? "")
+        let before = editKey
+        // A vehicle found by moving the frame on the last shot isn't the one in this one.
+        if reframed {
+            reframed = false
+            draft.number = other.number
+            draft.modelId = other.modelId
+            draft.choices = other.choices
+            draft.modelPickedByHand = other.modelPickedByHand
+            draft.partner = nil
+            draft.wrap = other.wrap
+        }
+        skipEdit = editKey != before
         draft.photo = other.photo
         draft.full = other.full
         draft.preview = other.preview
@@ -1043,6 +1064,7 @@ struct RevealView: View {
         draft.debug = other.debug
         draft.date = other.date
         draft.nearby = other.nearby
+        draft.geotag = other.geotag
         draft.wrapFinding = nil
         if !typedLine {
             draft.line = other.line
@@ -1055,6 +1077,16 @@ struct RevealView: View {
         photoNumbers = []
         photoReport = nil
         draft.debug?.log("shot", number: draft.number, modelId: draft.modelId, note: "\(i + 1) of \(step.shots.count)")
+        // Where this shot was taken; the save waits for it like the first shot's.
+        placeKnown = false
+        placed = nil
+        let tag = other.geotag
+        Task {
+            let place = await tag?.value
+            guard draft.geotag == tag else { return }
+            placed = place
+            placeKnown = true
+        }
         Task {
             let made = await other.sticker?.value
             withAnimation(.spring(response: 0.42, dampingFraction: 0.62)) {
@@ -1211,6 +1243,7 @@ struct RevealView: View {
     }
 
     private func edited() {
+        reframed = false
         refreshPartner()
         // Misreads were judged against the old number, and a cut avoided the old vehicle.
         misreads = []
@@ -1276,7 +1309,7 @@ struct RevealView: View {
         withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { sticking = true }
         try? await Task.sleep(for: .milliseconds(480))
         let prewarmed = await prewarmTask.value
-        save(model: model, number: number, prewarmed: prewarmed)
+        await save(model: model, number: number, prewarmed: prewarmed)
 
         let owned = ownedBefore.union(cars)
         // As the badges count: what's in service, plus the retired ones you have.
@@ -1307,8 +1340,25 @@ struct RevealView: View {
         return out
     }
 
-    private func save(model: VehicleModel, number: Int, prewarmed: PrewarmedThumbs) {
+    private func save(model: VehicleModel, number: Int, prewarmed: PrewarmedThumbs) async {
         HangLog.mark("save")
+        // Snapshot the finished cuts after the flight. Each sighting owns its files,
+        // but writing full-size photos mustn't block the transition to the book.
+        let partner = secondCar(model: model, number: number)
+        let extras = draft.alsoAdded.compactMap { n -> AlsoInShot.Vehicle? in
+            guard !misreads.contains(n) else { return nil }
+            return draft.alsoInShot.first { $0.number == n }
+        }
+        let photo = draft.photo
+        let cut = stickerPNG
+        let cuts = [cut] + (partner == nil ? [] : [cut]) + extras.map { alsoStickers[$0.number]?.png }
+        let files = await Task.detached(priority: .userInitiated) {
+            let ext = PhotoStore.fileExtension(of: photo)
+            return cuts.map { png in
+                (photo: PhotoStore.save(photo, ext: ext), sticker: png.flatMap { PhotoStore.save($0, ext: "png") })
+            }
+        }.value
+        HangLog.mark("save records")
         func seed(_ images: [Int: UIImage], for file: String?) {
             guard let file, !images.isEmpty else { return }
             let snap = PhotoStore.snapshot(for: file)
@@ -1317,10 +1367,8 @@ struct RevealView: View {
             }
         }
         let line = draft.line?.trimmingCharacters(in: .whitespaces).nonEmpty
-        let ext = PhotoStore.fileExtension(of: draft.photo)
         let s = Sighting(number: number, modelId: model.id, date: draft.date, line: line,
-                         photoFile: PhotoStore.save(draft.photo, ext: ext),
-                         stickerFile: stickerPNG.flatMap { PhotoStore.save($0, ext: "png") })
+                         photoFile: files[0].photo, stickerFile: files[0].sticker)
         s.wrap = draft.wrap?.id
         seed(prewarmed.sticker, for: s.stickerFile)
         seed(prewarmed.photo, for: s.photoFile)
@@ -1331,17 +1379,16 @@ struct RevealView: View {
         // its motor car the tram model that pairs (never `catalog.match`: its number may be a
         // bus's too), and a millisecond earlier so lists keep the shot car on top.
         var cars = [s]
-        var carStickers: [(group: Int, png: Data?)] = [(-1, stickerPNG)]
-        if let (p, pModel) = secondCar(model: model, number: number) {
+        var carStickers: [(group: Int, png: Data?)] = [(-1, cut)]
+        if let (p, pModel) = partner {
             let second = Sighting(number: p, modelId: pModel.id, date: draft.date.addingTimeInterval(-0.001), line: line,
-                                  photoFile: PhotoStore.save(draft.photo, ext: ext),
-                                  stickerFile: stickerPNG.flatMap { PhotoStore.save($0, ext: "png") })
+                                  photoFile: files[1].photo, stickerFile: files[1].sticker)
             second.pairedWith = number
             seed(prewarmed.sticker, for: second.stickerFile)
             seed(prewarmed.photo, for: second.photoFile)
             context.insert(second)
             cars.append(second)
-            carStickers.append((-1, stickerPNG))
+            carStickers.append((-1, cut))
             let source = draft.partnerSuggestions.first { $0.number == p }?.source.rawValue ?? "typed"
             draft.debug?.log("partner", number: p, modelId: pModel.id, line: line, note: source)
         }
@@ -1350,16 +1397,16 @@ struct RevealView: View {
         let shot = cars
         // Other vehicles in the shot: catches of their own, each with its own copy of the photo,
         // and a moment earlier still so the one you shot stays on top.
-        for (i, n) in draft.alsoAdded.enumerated() {
-            guard let v = draft.alsoInShot.first(where: { $0.number == n }), !misreads.contains(n) else { continue }
+        for (i, v) in extras.enumerated() {
+            let n = v.number
             let vLine = draft.fromCamera
                 ? LiveHints.line(for: n, kind: v.model.kind, snapshot: LiveFleetService.shared.snapshot,
                                  at: draft.date, model: v.model, nearby: draft.nearby, catalog: catalog)
                 : nil
-            let extraPNG = alsoStickers[n]?.png
+            let extraPNG = cuts[cars.count]
             let other = Sighting(number: n, modelId: v.model.id, date: draft.date.addingTimeInterval(-0.002 - 0.001 * Double(i)),
-                                 line: vLine, photoFile: PhotoStore.save(draft.photo, ext: ext),
-                                 stickerFile: extraPNG.flatMap { PhotoStore.save($0, ext: "png") })
+                                 line: vLine, photoFile: files[cars.count].photo,
+                                 stickerFile: files[cars.count].sticker)
             seed(prewarmed.also[n] ?? [:], for: other.stickerFile)
             seed(prewarmed.photo, for: other.photoFile)
             context.insert(other)
@@ -1421,7 +1468,8 @@ struct RevealView: View {
                 }
             }
             guard !replaced.isEmpty else { return }
-            try? context.save()
+            // The book still names the old files until this save goes through: keep them if it doesn't.
+            guard (try? context.save()) != nil else { return }
             replaced.forEach(PhotoStore.delete)
         }
         // After the reveal, never during it: the Photos permission prompt may appear here.

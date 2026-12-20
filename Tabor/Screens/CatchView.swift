@@ -124,9 +124,6 @@ struct CatchView: View, Equatable {
     /// SPOTTING's width (RAPID's, with DEBUG beside it): on its side, the hint only shares its
     /// row when it fits beside it.
     @State private var spottingWidth: CGFloat = 80
-    /// CATCH's pieces are mid-turn with the phone: their glass waits it out (`glassPaused`).
-    @State private var turning = false
-    @State private var turningTask: Task<Void, Never>?
     /// Brief confirmation in the hint pill ("GEOTAG OFF").
     @State private var toast: String?
     @State private var toastTask: Task<Void, Never>?
@@ -226,7 +223,6 @@ struct CatchView: View, Equatable {
             } else {
                 VStack(spacing: 0) {
                     upper
-                        .environment(\.glassPaused, turning)
 
                     // Fixed slot, so the brackets don't jump when the tip comes and goes. A
                     // card the width of the screen can't turn where it is: it waits out a
@@ -251,22 +247,14 @@ struct CatchView: View, Equatable {
         .background(Palette.bg.ignoresSafeArea())
         .background { if onScreen { LocationTap(live: live) } }
         .environment(\.overCamera, true)
-        .onChange(of: turn) {
-            // Plain backs for the turn's spring (about 0.7 s, with a margin), then the glass again.
-            turning = true
-            turningTask?.cancel()
-            turningTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled else { return }
-                turning = false
-            }
-        }
         .onChange(of: onScreen, initial: true) { _, on in
             if on {
                 LaunchTiming.mark("catch")
                 CameraLog.note("CATCH on screen")
                 visible = true
                 Haptics.shared.warmUp()
+                // A share that came in during a reveal you left for BOOK waits for CATCH.
+                if pendingImport { takePending() }
             } else {
                 leaveCatch()
             }
@@ -276,7 +264,8 @@ struct CatchView: View, Equatable {
             camera.mode = mode
             if !router.hasReveal { live.start("camera") }
             await startCamera("CATCH opened")
-            LaunchTiming.mark("running")
+            // Left again while the camera was starting: the rest watcher would run behind BOOK.
+            guard !Task.isCancelled else { return }
             catches = (try? context.fetchCount(FetchDescriptor<Sighting>())) ?? 0
             // Ask for location now, while spotting — never in the middle of a reveal.
             if geotag { LocationService.shared.requestPermission() }
@@ -329,10 +318,7 @@ struct CatchView: View, Equatable {
             // On the way back in rather than once active: the app is in front for a third to
             // half a second before it's active, and the camera takes about a quarter to start.
             if old == .background, phase != .background, !router.hasReveal, visible {
-                Task {
-                    await startCamera("back to the app")
-                    LaunchTiming.mark("running")
-                }
+                Task { await startCamera("back to the app") }
             }
             if phase == .background {
                 watchdog?.cancel()
@@ -342,13 +328,23 @@ struct CatchView: View, Equatable {
         }
         .onChange(of: router.incomingPhotos, initial: true) { takePending() }
         .onChange(of: router.capturing || router.finishing) { _, busy in
-            if !busy, pendingImport, !router.hasReveal { takePending() }
+            guard !busy, !router.hasReveal else { return }
+            if pendingImport { takePending() }
+            // Back on CATCH while a rapid fire shot was still being cut: the start on the way
+            // in was turned down, so it happens now.
+            if visible, scenePhase != .background, rest.level != .asleep, !camera.wantsRunning {
+                Task { await startCamera("shot done") }
+            }
         }
         .onChange(of: picking) { _, busy in
-            guard !busy, pendingImport else { return }
+            guard !busy else { return }
             Task {
                 await Task.yield()
-                if !picking, pendingImport, router.canCapture { takePending() }
+                guard !picking, router.canCapture else { return }
+                if pendingImport { takePending() }
+                if visible, scenePhase != .background, !camera.wantsRunning {
+                    await startCamera("picker dismissed")
+                }
             }
         }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickerItem, matching: .images)
@@ -389,10 +385,10 @@ struct CatchView: View, Equatable {
                 for item in items {
                     if let data = try? await item.loadTransferable(type: Data.self) { addImport(data) }
                 }
-                pickerItems = []
                 try? await Task.sleep(until: pickerGone)
                 router.finishing = false
                 await finishBurst()
+                pickerItems = []
             }
         }
         .fullScreenCover(item: $router.cards, onDismiss: revealClosed) { c in
@@ -451,11 +447,16 @@ struct CatchView: View, Equatable {
     /// from scratch; if that draws nothing either, CATCH says the camera stopped (with Try
     /// again) instead of showing black.
     private func startCamera(_ why: String) async {
-        guard !router.hasReveal, !router.capturing, router.tab == .catchTab, scenePhase != .background else { return }
+        guard router.canCapture, !picking, router.tab == .catchTab, scenePhase != .background else {
+            LaunchTiming.cancel()
+            return
+        }
         HangLog.mark("camera: \(why)")
         CameraLog.note("start: \(why)")
         watch()
-        await camera.start()
+        let turn = await camera.start()
+        guard camera.isCurrent(turn) else { return }
+        if camera.status == .running { LaunchTiming.mark("running") } else { LaunchTiming.cancel() }
     }
 
     private func watch(rebuilt: Bool = false) {
@@ -466,8 +467,8 @@ struct CatchView: View, Equatable {
             if rebuilt {
                 camera.noPicture()
             } else {
-                watch(rebuilt: true)
                 await camera.rebuild(because: "no picture 5 s after a start (status \(camera.status))")
+                if !Task.isCancelled { watch(rebuilt: true) }
             }
         }
     }
@@ -488,12 +489,13 @@ struct CatchView: View, Equatable {
 
     /// Nothing for the camera to rest from: a shot being read, a reveal up, no camera running.
     private var restBusy: Bool {
-        !onScreen || !router.canCapture || camera.status != .running || scenePhase != .active
+        !onScreen || picking || !router.canCapture || camera.status != .running || scenePhase != .active
     }
 
     private func leaveCatch() {
         guard visible else { return }
         let t = CACurrentMediaTime()
+        LaunchTiming.cancel()
         HangLog.mark("leave CATCH")
         CameraLog.note("CATCH off screen")
         camera.freezePreview()
@@ -593,7 +595,6 @@ struct CatchView: View, Equatable {
                     FoldSplit { noCamera } bottom: { Color.clear }
                 } else {
                     noCamera
-                        .environment(\.glassPaused, turning)
                         .rotationEffect(.degrees(turn))
                         .animation(.spring(response: 0.45, dampingFraction: 0.86), value: turn)
                         .padding(.top, portraitOverlayTopPadding)
@@ -969,8 +970,16 @@ struct CatchView: View, Equatable {
         .accessibilityLabel(rapid ? "Import photos" : "Import a photo")
     }
 
+    private func pauseCamera() {
+        guard camera.wantsRunning else { return }
+        watchdog?.cancel()
+        camera.freezePreview()
+        camera.stop()
+    }
+
     private func openPicker() {
         guard router.canCapture, !picking else { return }
+        pauseCamera()
         if rapid { pickingPhotos = true } else { pickingPhoto = true }
     }
 
@@ -1181,6 +1190,7 @@ struct CatchView: View, Equatable {
         withAnimation(.easeOut(duration: 0.06)) { flash = true }
         // The brackets as they were at the shutter: they slide about if the phone turns now.
         let bracketsAtShutter = bracketGlobal, finderAtShutter = finderFrame
+        let isBurst = rapid
         let photo = await camera.capture()
         withAnimation(.easeOut(duration: 0.35)) { flash = false }
         let record = DebugRecord.begin(source: "camera", mode: mode)
@@ -1197,6 +1207,7 @@ struct CatchView: View, Equatable {
             Haptics.shared.nope()
             return
         }
+        if !isBurst { pauseCamera() }
         // Keep only what's inside the brackets (plus a little breathing room), turned with the
         // photo: on a phone, whichever way it's held (`Viewfinder.region` maps what the screen
         // showed onto the photo for each angle). A foldable held any way but upright keeps the
@@ -1217,7 +1228,7 @@ struct CatchView: View, Equatable {
                 record?.update { $0.crop = "brackets \(frame.integral) in \(size.width)×\(size.height) viewfinder" }
             }
         }
-        guard rapid else { return await begin(with: data, fromCamera: true, record: record, full: wholeShot) }
+        guard isBurst else { return await begin(with: data, fromCamera: true, record: record, full: wholeShot) }
         // Rapid fire: into the stack, read in the background, and the camera carries on.
         let nearby = live.fresh() != nil ? live.nearby : []
         router.burst.add(data, fromCamera: true, date: Date(), mode: mode, nearby: nearby,
@@ -1277,6 +1288,7 @@ struct CatchView: View, Equatable {
                 }
                 return
             }
+            pauseCamera()
             if shots.count == 1, let one = shots.first {
                 await revealLocked(one.photo, one.shot)
                 router.finishing = false
@@ -1306,7 +1318,6 @@ struct CatchView: View, Equatable {
         d.full = p.full
         let book = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
         d.book = BookBefore(stats: book.stats, streak: Streak.days(book.map(\.date) + [d.date]))
-        camera.stop()
         router.draft = d
     }
 
@@ -1350,14 +1361,15 @@ struct CatchView: View, Equatable {
         router.finishing = true
         defer { router.finishing = false }
         let book = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
+        pauseCamera()
         let dealt = await router.burst.finish(book: book)
         guard !dealt.isEmpty else { return }
-        camera.stop()
         router.cards = BurstCards(cards: dealt)
     }
 
     private func begin(with data: Data, fromCamera: Bool, record: DebugRecord? = nil,
                        presentAfter: ContinuousClock.Instant? = nil, full: FullShot? = nil) async {
+        if !fromCamera { pauseCamera() }
         let preview = await CatchReader.preview(data)
         withAnimation(.easeOut(duration: 0.2)) { frozen = preview }
         let record = record ?? DebugRecord.begin(source: fromCamera ? "camera" : "import", mode: mode)
@@ -1377,11 +1389,7 @@ struct CatchView: View, Equatable {
         }
         let book = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
         d.book = BookBefore(stats: book.stats, streak: Streak.days(book.map(\.date) + [d.date]))
-        camera.stop()
-        if let presentAfter {
-            try? await Task.sleep(until: presentAfter)
-            camera.stop()
-        }
+        if let presentAfter { try? await Task.sleep(until: presentAfter) }
         router.draft = d
     }
 
@@ -1407,28 +1415,19 @@ extension View {
             .padding(EdgeInsets(top: -top, leading: -sides, bottom: -bottom, trailing: -trailing))
     }
 
-    /// Dark glass for controls floating over the map or the camera.
+    /// Dark glass for controls floating over the map.
     func glass<S: Shape>(_ shape: S) -> some View { modifier(Glass(shape: shape)) }
 }
 
-/// Frosted over the map. Over the live camera it's a plain dark fill: a blur there is worked
-/// out again on every frame the camera delivers, for as long as CATCH is open.
 private struct Glass<S: Shape>: ViewModifier {
     let shape: S
-    @Environment(\.overCamera) private var overCamera
 
     func body(content: Content) -> some View {
-        Group {
-            if overCamera {
-                content.background(Color(hex: 0x0A0C0E, opacity: 0.6), in: shape)
-            } else {
-                content
-                    .background(.ultraThinMaterial, in: shape)
-                    .background(Color(hex: 0x0A0C0E, opacity: 0.35), in: shape)
-            }
-        }
-        .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
-        .environment(\.colorScheme, .dark)
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .background(Color(hex: 0x0A0C0E, opacity: 0.35), in: shape)
+            .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
+            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -1453,6 +1452,8 @@ private struct CatchZoomBar: View {
     var vertical = false
     let onZoom: () -> Void
     @Namespace private var zoomPill
+    /// A slide along the bar has the finger: the button under it mustn't jump to its lens.
+    @State private var dialing = false
 
     var body: some View {
         let stops = camera.zoomStops
@@ -1462,7 +1463,7 @@ private struct CatchZoomBar: View {
             ForEach(stops, id: \.self) { s in
                 let on = s == active
                 Button {
-                    guard abs(camera.zoom - s) > 0.01 else { return }
+                    guard !dialing, abs(camera.zoom - s) > 0.01 else { return }
                     Haptics.shared.tick()
                     camera.setZoom(s, smooth: true)
                 } label: {
@@ -1492,6 +1493,9 @@ private struct CatchZoomBar: View {
         }
         .padding(3)
         .controlGlass(Capsule(), interactive: true)
+        .zoomDial(camera: camera, vertical: vertical, engaged: $dialing, label: CatchView.zoomLabel) {
+            Haptics.shared.tick()
+        }
         .animation(.snappy(duration: 0.2), value: active)
         .animation(.spring(response: 0.45, dampingFraction: 0.86), value: turn)
         .opacity(camera.controlsFullscreen ? 0 : 1)

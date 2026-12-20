@@ -49,16 +49,11 @@ private final class HuntFeed {
         if status != service.status { status = service.status }
     }
 
-    @discardableResult
-    func take(_ service: LiveFleetService) -> Bool {
-        var changed = false
-        if snapshot?.fetched != service.snapshot?.fetched {
-            snapshot = service.snapshot
-            trails = service.trails
-            changed = true
-        }
-        if status != service.status { status = service.status }
-        return changed
+    func take(_ service: LiveFleetService) {
+        takeStatus(service)
+        guard hasSnapshotUpdate(from: service) else { return }
+        snapshot = service.snapshot
+        trails = service.trails
     }
 
     func fresh(maxAge: TimeInterval = 60) -> LiveSnapshot? {
@@ -71,20 +66,15 @@ private final class HuntFeed {
 /// another tab nothing of HUNT's hangs on the feed.
 private struct FeedTap: View {
     let into: HuntFeed
-    /// New positions are in. Called in the same pass that hands them over, so the map is
-    /// redrawn once per refresh: watching the copy from HUNT's body redrew it twice, first
-    /// with the old pins.
+    /// Publish the new trails together with the pins once the background work finishes.
     let refreshed: () -> Void
     private let service = LiveFleetService.shared
 
     // Nothing on appearing: HUNT takes the feed itself as it comes on screen.
     var body: some View {
         Color.clear
-            .onChange(of: service.snapshot?.fetched) {
-                into.take(service)
-                refreshed()
-            }
-            .onChange(of: service.status) { into.take(service) }
+            .onChange(of: service.snapshot?.fetched) { refreshed() }
+            .onChange(of: service.status) { into.takeStatus(service) }
     }
 }
 
@@ -197,6 +187,7 @@ struct HuntView: View, Equatable {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.wide) private var wide
     @Environment(\.tall) private var tall
+    @Environment(\.lowPower) private var lowPower
     /// HUNT is the tab on screen. From the environment rather than the router's tab: reading
     /// that here redrew the whole map on every switch between any two tabs.
     @Environment(\.tabActive) private var onScreen
@@ -216,6 +207,13 @@ struct HuntView: View, Equatable {
     /// Satellite photos (with street names) instead of the plain dark map.
     @AppStorage("huntSatellite") private var satellite = false
 
+    /// The nearby list folded down to its title, for the whole map. Stays how you left it.
+    @AppStorage("huntListFolded") private var listFolded = false
+    /// The wrap banner's vehicles, listed under it when there's more than one.
+    @State private var wrapsListed = false
+    /// The wrap banner closed with its ✕, until the app starts again.
+    @State private var wrapsHidden = false
+
     private let service = LiveFleetService.shared
     /// The feed as HUNT last took it. Not the service itself: read here, every poll redrew
     /// the map behind whatever tab was up. `FeedTap` keeps it current while HUNT is on screen.
@@ -231,6 +229,9 @@ struct HuntView: View, Equatable {
     /// Opened on the default 3 km view around you, once there was a fix to open it on.
     @State private var centered = false
     @State private var pins: [WantedPin] = []
+    /// Vehicles merge only within smaller squares (`fineLimit`). Decided with the pins: right
+    /// after a pan the map has only part of them, and counting those flipped it back and forth.
+    @State private var fine = false
     /// The book, counted when it changes. Kept rather than counted where it's needed: counting
     /// goes through every catch, and every refresh and pan did it.
     @State private var caught = CollectionStats(sightings: [])
@@ -348,6 +349,7 @@ struct HuntView: View, Equatable {
         // The tab stays alive behind the others once opened, so it comes back at once: the
         // fast polling and the refreshes only run while it's the one on screen.
         .onChange(of: onScreen, initial: true) { _, on in
+            turn.active = on
             guard on else {
                 recomputeTask?.cancel()
                 recomputeTask = nil
@@ -355,7 +357,9 @@ struct HuntView: View, Equatable {
                 return
             }
             let t = CACurrentMediaTime()
-            service.start("hunt")
+            let mapChanged = turn.pending.map(settleCamera) ?? false
+            turn.pending = nil
+            service.start("hunt", precise: needsPreciseFix)
             routes.prepare()
             // Models a fleet update dropped can't match anything; don't leave them as ghost chips.
             let known = targets.models.filter { catalog.model(id: $0) != nil }
@@ -371,7 +375,7 @@ struct HuntView: View, Equatable {
             let feedChanged = live.hasSnapshotUpdate(from: service)
             let fixChanged = fix.hasLocationUpdate(from: location)
             let routeChanged = lastRouteFeed != routes.book?.feed
-            if !computedOnce || bookChanged || feedChanged || fixChanged || routeChanged {
+            if pendingFocus != nil || mapChanged || !computedOnce || bookChanged || feedChanged || fixChanged || routeChanged {
                 // Defer past the tab-switch commit so HUNT appears on frame 0 (with its existing
                 // pins on return, or the centred map on first open), then computes off-main.
                 recompute(animated: false, deferFrame: true)
@@ -379,8 +383,11 @@ struct HuntView: View, Equatable {
             TabTiming.step("huntOnScreen", since: t)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, onScreen { service.start("hunt") }
+            if phase == .active, onScreen { service.start("hunt", precise: needsPreciseFix) }
             if phase == .background { service.stop("hunt") }
+        }
+        .onChange(of: needsPreciseFix) { _, precise in
+            service.setHuntPrecision(precise)
         }
         .onChange(of: wantsCompass, initial: true) { _, wanted in
             if wanted { location.startHeading("hunt") } else { location.stopHeading("hunt") }
@@ -390,6 +397,10 @@ struct HuntView: View, Equatable {
         .onChange(of: facing) { _, on in
             guard !on, position.followsUserLocation, let camera = turn.camera else { return }
             position = .camera(camera)
+        }
+        // A missing cache still releases the first pins, even offline.
+        .onChange(of: routes.checkedDisk) {
+            if routes.book == nil { recompute(animated: false) }
         }
         .onChange(of: routes.book?.feed) { recompute(animated: false) }
         .task(id: onScreen ? selectedId : nil) {
@@ -414,7 +425,9 @@ struct HuntView: View, Equatable {
             router.huntModel = nil
             centered = true
             selectedId = nil
-            fit(cityWide().filter { $0.model.id == id && targets.matches($0) })
+            // The service's newest feed: HUNT's own copy is only refreshed after the tab is up,
+            // and may be from when HUNT was last on screen.
+            fit(cityWide(service.snapshot).filter { $0.model.id == id && targets.matches($0) })
         }
         // A tracked vehicle's Live Activity: straight to it on the map (#61).
         .onChange(of: router.huntVehicle, initial: true) { _, id in
@@ -513,8 +526,8 @@ struct HuntView: View, Equatable {
                 .padding(.top, -4)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
-        if let out = wrapsOut.first, selectedId != out.id {
-            wrapBanner(out, more: wrapsOut.count - 1)
+        if !wrapsHidden, let out = wrapsOut.first, !wrapsOut.contains(where: { $0.id == selectedId }) {
+            wrapBanner(out)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
@@ -563,8 +576,19 @@ struct HuntView: View, Equatable {
         }
     }
 
-    /// A city-wide (filtered) hunt only gets pins around where you're looking, with a screen's
-    /// margin all round, so a broad filter doesn't hand the map a thousand annotations.
+    /// Keep a sharp fix for the nearby list, directions and tracking. Only relax it
+    /// when even the nearest edge of the map is beyond the list's 3 km radius.
+    private var needsPreciseFix: Bool {
+        guard onScreen, !facing, selectedId == nil, track.trackedId == nil,
+              let region = mapRegion, let you = fix.latest?.coordinate else { return true }
+        func nearest(_ value: Double, _ center: Double, _ span: Double) -> Double {
+            min(max(value, center - span / 2), center + span / 2)
+        }
+        let edge = (nearest(you.latitude, region.center.latitude, region.span.latitudeDelta),
+                    nearest(you.longitude, region.center.longitude, region.span.longitudeDelta))
+        return Geo.km((you.latitude, you.longitude), edge) * 1000 <= Wanted.radius
+    }
+
     /// The compass is only for your dot's cone and the facing map, so it rests while HUNT is
     /// hidden or the map is panned to where your dot isn't.
     private var wantsCompass: Bool {
@@ -575,11 +599,18 @@ struct HuntView: View, Equatable {
             && abs(you.longitude - r.center.longitude) < r.span.longitudeDelta * 0.6
     }
 
+    /// Keep a margin for panning. The list still needs all nearby vehicles even at street zoom.
     private func onMap(_ shown: [WantedPin]) -> [WantedPin] {
-        guard cityWideHunt, let r = mapRegion else { return shown }
+        // mapRegion settles at the end of the animation. Include the destination
+        // during the flight back to 3 KM, before the next feed calculation.
+        let target = position.region
+        guard let current = mapRegion ?? target else { return shown }
+        func near(_ pin: WantedPin, _ r: MKCoordinateRegion) -> Bool {
+            abs(pin.vehicle.latitude - r.center.latitude) < r.span.latitudeDelta
+                && abs(pin.vehicle.longitude - r.center.longitude) < r.span.longitudeDelta
+        }
         return shown.filter { p in
-            p.id == selectedId || (abs(p.vehicle.latitude - r.center.latitude) < r.span.latitudeDelta
-                                   && abs(p.vehicle.longitude - r.center.longitude) < r.span.longitudeDelta)
+            p.id == selectedId || near(p, current) || target.map { near(p, $0) } == true
         }
     }
 
@@ -593,10 +624,9 @@ struct HuntView: View, Equatable {
         })
         let selectedPin = shown.first { $0.id == selectedId }
         let now = selectedPin.flatMap(creeping)
-        let pinGroups = groups(shown)
+        let pinGroups = turn.same(groups(shown))
         return HuntMapView(
             position: $position,
-            positionSnapshot: position,
             selection: selection,
             selectedId: selectedId,
             groups: pinGroups,
@@ -612,19 +642,15 @@ struct HuntView: View, Equatable {
             yourStop: now.flatMap(yourStop),
             satellite: satellite,
             turn: turn,
-            onCameraContinuous: { turn.update($0) },
+            onCameraContinuous: { if turn.active { turn.update($0) } },
             onCameraEnd: { ctx in
-                // Moved by hand: leave the map where it was put. Moves made in code don't count, nor
-                // does zooming while facing (MapKit keeps following).
-                if position.positionedByUser {
-                    following = false
-                    facing = false
+                // MapKit can finish a move after the tab switch. The equatable map
+                // keeps its callback, so check live visibility before touching the view.
+                guard turn.active else {
+                    turn.pending = ctx
+                    return
                 }
-                // Only turned, as the facing map does several times a second: nothing the pins
-                // depend on changed, and redoing them each time made it lag (#52).
-                guard turn.moved(ctx.camera) else { return }
-                mapRegion = ctx.region
-                recompute(animated: false)
+                if settleCamera(ctx) { recompute(animated: false) }
             },
             onSelectedIdChanged: { id in
                 if id != nil { facing = false }
@@ -651,18 +677,26 @@ struct HuntView: View, Equatable {
         .equatable()
     }
 
-    /// Vehicles merged only where their tags would really sit on top of each other (a
-    /// square is roughly a tenth of the screen wide, a bit under a tag). The selected one
-    /// stands alone.
+    private func settleCamera(_ ctx: MapCameraUpdateContext) -> Bool {
+        turn.update(ctx.camera)
+        if position.positionedByUser {
+            following = false
+            facing = false
+        }
+        // Turning in place doesn't change the pins (#52).
+        guard turn.moved(ctx.camera) else { return false }
+        mapRegion = ctx.region
+        return true
+    }
+
+    /// Vehicles merged only where their tags would really sit on top of each other. The
+    /// selected one stands alone.
     private func groups(_ shown: [WantedPin]) -> [PinGroup] {
         let rest = shown.filter { $0.id != selectedId }
         let lone = shown.filter { $0.id == selectedId }.map { PinGroup(lead: $0, pins: [$0]) }
-        guard let region = mapRegion else { return lone + rest.map { PinGroup(lead: $0, pins: [$0]) } }
-        // Squares snap to powers of two, so a nudge of the map (or a tap) doesn't redraw
-        // every group; they only change when you really zoom.
-        let cell = pow(2, (log2(region.span.longitudeDelta / 10)).rounded())
-        // A fixed reference latitude too, for the same reason.
-        return Wanted.group(rest, cellLon: cell, latitude: 52.23) + lone
+        guard let region = mapRegion ?? position.region else { return lone + rest.map { PinGroup(lead: $0, pins: [$0]) } }
+        let width = max(region.span.longitudeDelta, position.region?.span.longitudeDelta ?? 0)
+        return Wanted.group(rest, across: width, fineLimit: fine ? Self.fineMost : 0).groups + lone
     }
 
     /// Where the map centres to keep a vehicle in view at the current zoom. The card opens over
@@ -751,6 +785,22 @@ struct HuntView: View, Equatable {
         return match.yourStop(lat: here.latitude, lon: here.longitude)?.stop
     }
 
+    /// A phone that can spare the work of telling more vehicles apart. Every iPhone with 8 GB
+    /// has an A17 Pro or newer (it reports a bit under 8); the map stutters on older ones (#85).
+    private static let roomy = ProcessInfo.processInfo.physicalMemory > 7_000_000_000
+
+    /// The most tags and bubbles the map may hold before vehicles merge the usual way. MapKit's
+    /// work at each refresh and pan goes by their number, and the centre has about 270 with the
+    /// usual merging, on every phone: this stays under that.
+    private static let fineMost = 220
+
+    /// The same, when working out the pins. Changing over swaps every tag on the map, so it
+    /// takes clearly fewer to come apart again at the zoom they were merged at.
+    private func fineLimit(across width: Double) -> Int {
+        guard Self.roomy, !lowPower else { return 0 }
+        return fine ? Self.fineMost : turn.cell == Wanted.cell(across: width) ? 170 : 190
+    }
+
     /// Tags on screen above which a refresh moves them without the glide.
     private static let glideLimit = 40
 
@@ -780,38 +830,120 @@ struct HuntView: View, Equatable {
         withAnimation(.easeInOut(duration: 0.6)) { position = .region(MKCoordinateRegion(center: center, span: span)) }
     }
 
-    /// "❄ CHRISTMAS 2025 IS OUT · #5887 · 2.3 KM": a wrap only runs for a few weeks, so
-    /// HUNT says so whatever the filters. Tapping flies to it.
-    private func wrapBanner(_ pin: WantedPin, more: Int) -> some View {
-        Button {
-            Haptics.shared.wrapAdded()
-            focus(on: pin.id)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: pin.wrap?.symbol ?? "sparkles").font(.system(size: 12, weight: .bold))
-                Mono(String(localized: "\(pin.wrap?.nameDisplay ?? "") IS OUT", comment: "HUNT banner: a vehicle in an event wrap is running"),
-                     size: 11, weight: 700, spacing: 0.05, color: Palette.foilDeep)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .layoutPriority(1)
+    /// "❄ CHRISTMAS 2025 IS OUT · LINE 7 · 2.3 KM": a wrap only runs for a few weeks, so
+    /// HUNT says so whatever the filters. Tapping flies to it, or with several out lists them
+    /// to pick from.
+    private func wrapBanner(_ nearest: WantedPin) -> some View {
+        let more = wrapsOut.count - 1
+        let listed = wrapsListed && more > 0
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    guard more > 0 else { return pickWrap(nearest) }
+                    Haptics.shared.tick()
+                    withAnimation(.snappy) { wrapsListed.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: nearest.wrap?.symbol ?? "sparkles").font(.system(size: 12, weight: .bold))
+                        Mono(String(localized: "\(nearest.wrap?.nameDisplay ?? "") IS OUT", comment: "HUNT banner: a vehicle in an event wrap is running"),
+                             size: 11, weight: 700, spacing: 0.05, color: Palette.foilDeep)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
+                        Spacer(minLength: 4)
+                        // What gives way on a narrow phone: the name of the wrap stays whole.
+                        if !listed {
+                            Mono([more > 0 ? nil : String(localized: "LINE \(nearest.vehicle.line)"),
+                                  hasFix ? HuntDistance.text(nearest.distance) : nil,
+                                  more > 0 ? "+\(more)" : nil].compactMap { $0 }.joined(separator: " · "),
+                                 size: 10.5, weight: 600, spacing: 0.03, color: Palette.foilDeep.opacity(0.75))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        Image(systemName: more > 0 ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .rotationEffect(.degrees(listed ? 180 : 0))
+                    }
+                    .padding(.vertical, 9)
+                    .padding(.leading, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(more > 0 ? Text("\(nearest.wrap?.nameDisplay ?? "") IS OUT")
+                                    : Text("\(nearest.model.name) \(String(nearest.vehicle.number)) is out in its \(nearest.wrap?.nameDisplay.lowercased() ?? "") wrap. Show it"))
+                .accessibilityValue(more > 0 ? Text("\(wrapsOut.count) OUT NOW") : Text(verbatim: ""))
+                Button {
+                    Haptics.shared.tick()
+                    withAnimation(.snappy) { wrapsHidden = true }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .opacity(0.75)
+                        .padding(.leading, 10)
+                        .padding(.trailing, 14)
+                        .frame(maxHeight: .infinity)
+                        .hitArea(top: 6, bottom: 6, sides: 0, trailing: 14)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if listed {
+                VStack(spacing: 0) {
+                    ForEach(wrapsOut) { pin in wrapRow(pin, under: nearest) }
+                }
+                .padding(.bottom, 5)
+                .transition(.opacity)
+            }
+        }
+        .foregroundStyle(Palette.foilDeep)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+            // Still: turning, it was most of what HUNT drew with nobody touching it.
+            shape.fill(Palette.foilInk)
+                .shadow(color: Palette.foilInk.opacity(0.35), radius: 10, y: 4)
+                .overlay { Foil().clipShape(shape) }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    /// One of the vehicles under the banner: its model, number and line, and its wrap when it
+    /// isn't the one the banner names.
+    private func wrapRow(_ pin: WantedPin, under nearest: WantedPin) -> some View {
+        Button { pickWrap(pin) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: pin.vehicle.kind == .tram ? "tram.fill" : "bus.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pin.model.name(of: pin.vehicle.number))
+                        .font(TaborFont.grotesk(14.5, 600))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Mono([pin.subtitle(showDistance: false, showKind: false),
+                          pin.wrap?.name == nearest.wrap?.name ? nil : pin.wrap?.nameDisplay].compactMap { $0 }.joined(separator: " · "),
+                         size: 10.5, weight: 600, color: Palette.foilDeep.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
                 Spacer(minLength: 4)
-                // What gives way on a narrow phone: the name of the wrap stays whole.
-                Mono([String(localized: "LINE \(pin.vehicle.line)"), hasFix ? HuntDistance.text(pin.distance) : nil,
-                      more > 0 ? "+\(more)" : nil].compactMap { $0 }.joined(separator: " · "),
-                     size: 10.5, weight: 600, spacing: 0.03, color: Palette.foilDeep.opacity(0.75))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                if hasFix {
+                    Mono(HuntDistance.text(pin.distance), size: 11, weight: 700, spacing: 0.04, color: Palette.foilDeep)
+                        .fixedSize()
+                }
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
             }
-            .foregroundStyle(Palette.foilDeep)
-            .padding(.vertical, 9)
             .padding(.horizontal, 13)
-            .background { Foil(animated: true).clipShape(Capsule()) }
-            .shadow(color: Palette.foilInk.opacity(0.35), radius: 10, y: 4)
+            .frame(height: 46)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(StickerPressStyle())
-        .padding(.horizontal, 20)
-        .accessibilityLabel(Text("\(pin.model.name) \(String(pin.vehicle.number)) is out in its \(pin.wrap?.nameDisplay.lowercased() ?? "") wrap. Show it"))
+        .buttonStyle(RowPressStyle())
+    }
+
+    private func pickWrap(_ pin: WantedPin) {
+        Haptics.shared.wrapAdded()
+        withAnimation(.snappy) { wrapsListed = false }
+        focus(on: pin.id)
     }
 
     // MARK: - Chrome
@@ -1578,30 +1710,52 @@ struct HuntView: View, Equatable {
     }
 
     private func wantedList(_ near: [WantedPin]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                // One line even with the count beside it on a 390 pt phone ("BRAKUJĄCE MODELE TRAMWAJÓW").
-                SectionLabel(text: !cityWideHunt ? nearbyTitle
-                             : filter == .starred && !targets.isCityWide ? String(localized: "YOUR STARRED MODELS")
-                             : String(localized: "MATCHING YOUR FILTER"))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Spacer(minLength: 4)
-                Mono(cityWideHunt ? "\(near.count) OUT NOW" : hasFix ? "\(near.count) WITHIN 3 KM" : "AROUND THE MAP CENTRE",
-                     size: 9.5, color: Palette.faint)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            if filter != .newModels {
-                HStack(spacing: 12) {
-                    LegendSwatch(filled: true, text: String(localized: "MODEL YOU DON'T HAVE"))
-                    LegendSwatch(filled: false, text: String(localized: "MODEL YOU HAVE"))
-                    Spacer()
+        // Above a fold the map doesn't gain anything from it.
+        let folded = listFolded && !tall
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.shared.tick()
+                withAnimation(.snappy) { listFolded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    // One line even with the count beside it on a 390 pt phone ("BRAKUJĄCE MODELE TRAMWAJÓW").
+                    SectionLabel(text: !cityWideHunt ? nearbyTitle
+                                 : filter == .starred && !targets.isCityWide ? String(localized: "YOUR STARRED MODELS")
+                                 : String(localized: "MATCHING YOUR FILTER"))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 4)
+                    Mono(cityWideHunt ? "\(near.count) OUT NOW" : hasFix ? "\(near.count) WITHIN 3 KM" : "AROUND THE MAP CENTRE",
+                         size: 9.5, color: Palette.sub)
+                        .lineLimit(1)
+                        .fixedSize()
+                    if !tall {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Palette.sub)
+                            .rotationEffect(.degrees(folded ? 180 : 0))
+                    }
                 }
-                .padding(.top, 2)
+                .hitArea(top: 16, bottom: folded ? 16 : 4, sides: 16)
             }
-            Spacer().frame(height: 6)
-            pinList(near, visibleRows: rows(3.5)) { select($0) }
+            .buttonStyle(.plain)
+            .disabled(tall)
+            .accessibilityValue(folded ? Text("Folded") : Text(verbatim: ""))
+            if !folded {
+                Group {
+                    if filter != .newModels {
+                        HStack(spacing: 12) {
+                            LegendSwatch(filled: true, text: String(localized: "MODEL YOU DON'T HAVE"))
+                            LegendSwatch(filled: false, text: String(localized: "MODEL YOU HAVE"))
+                            Spacer()
+                        }
+                        .padding(.top, 2)
+                    }
+                    Spacer().frame(height: 6)
+                    pinList(near, visibleRows: rows(3.5)) { select($0) }
+                }
+                .transition(.opacity)
+            }
         }
         .padding(16)
         .huntCard()
@@ -1620,11 +1774,11 @@ struct HuntView: View, Equatable {
         case .late(let age) where live.fresh(maxAge: 120) == nil:
             return MessageCard(icon: "clock.badge.exclamationmark", title: String(localized: "The city's feed is running late"),
                                text: String(localized: "Its newest positions are \(Int((age / 60).rounded())) min old. Trying again every 10 seconds."))
-        case .idle, .loading:
-            if live.snapshot == nil {
-                return MessageCard(icon: "dot.radiowaves.left.and.right", title: String(localized: "Finding what's running…"), text: nil)
-            }
         default: break
+        }
+        // The feed can be ready before the first pins, while cached routes decode.
+        if !computedOnce || live.snapshot == nil {
+            return MessageCard(icon: "dot.radiowaves.left.and.right", title: String(localized: "Finding what's running…"), text: nil)
         }
         if fix.isDenied, mapCenter == nil {
             return MessageCard(icon: "location.slash.fill", title: String(localized: "Location is off"),
@@ -1731,8 +1885,8 @@ struct HuntView: View, Equatable {
 
     /// Every uncaught vehicle out right now, anywhere (caught ones too in the ALL view);
     /// distances from you when there's a fix.
-    private func cityWide() -> [WantedPin] {
-        guard let snapshot = live.snapshot else { return [] }
+    private func cityWide(_ newer: LiveSnapshot? = nil) -> [WantedPin] {
+        guard let snapshot = newer ?? live.snapshot else { return [] }
         let user = here
         let from = user ?? mapCenter ?? Self.warsaw.center
         if let line = targets.line {
@@ -1753,14 +1907,12 @@ struct HuntView: View, Equatable {
     }
 
     private func recompute(animated: Bool, deferFrame: Bool = false) {
-        guard onScreen else { return }
+        // Wait for the local shapes only. The daily download can arrive much later.
+        guard turn.active, routes.checkedDisk else { return }
         recomputeTask?.cancel()
         recomputeTask = Task { @MainActor in
-            if deferFrame {
-                await Task.yield()
-                guard !Task.isCancelled, onScreen else { return }
-            }
-            live.take(service)
+            if deferFrame || !computedOnce { await Task.yield() }
+            guard !Task.isCancelled, turn.active else { return }
             fix.take(location)
             centerOnceOnYou()
 
@@ -1782,12 +1934,13 @@ struct HuntView: View, Equatable {
             }
 
             let user = here
-            guard let snapshot = live.snapshot, let center = mapCenter ?? user else {
+            guard let snapshot = service.snapshot, let center = mapCenter ?? user else {
+                live.take(service)
                 if let recordsToCount {
                     let stats = await Task.detached(priority: .userInitiated) {
                         CollectionStats(sightings: recordsToCount)
                     }.value
-                    guard !Task.isCancelled, onScreen else { return }
+                    guard !Task.isCancelled, turn.active else { return }
                     if let currentBookKey { bookState.storeHuntStats(stats, for: currentBookKey) }
                     caught = stats
                     bookRead = true
@@ -1796,7 +1949,7 @@ struct HuntView: View, Equatable {
                 return
             }
 
-            let region = mapRegion
+            let region = mapRegion ?? position.region
             let picked = targets
             let currentFilter = filter
             let currentStarred = starred
@@ -1804,7 +1957,7 @@ struct HuntView: View, Equatable {
             let filtered = picked.isCityWide || currentFilter == .starred
             let currentFocusId = focusId
             let currentSelectedId = selectedId
-            let trails = live.trails
+            let trails = service.trails
             let routeBook = routes.book
             let catalog = catalog
             let now = Date()
@@ -1813,6 +1966,7 @@ struct HuntView: View, Equatable {
             let regionCenter = region.map { ($0.center.latitude, $0.center.longitude) }
             let regionSpan = region.map { ($0.span.latitudeDelta, $0.span.longitudeDelta) }
             let glideLimit = Self.glideLimit
+            let fineLimit = regionSpan.map { fineLimit(across: $0.1) } ?? 0
 
             let result = await Task.detached(priority: .userInitiated) {
                 let stats: CollectionStats
@@ -1878,7 +2032,7 @@ struct HuntView: View, Equatable {
                     }
                     return ((wanted || pin.wrap != nil || picked.line != nil) && picked.matches(pin)) || pin.id == currentFocusId
                 }
-                let onMapPins: [WantedPin] = if filtered, let rc = regionCenter, let rs = regionSpan {
+                let onMapPins: [WantedPin] = if let rc = regionCenter, let rs = regionSpan {
                     shownPins.filter { p in
                         p.id == currentSelectedId || (abs(p.vehicle.latitude - rc.0) < rs.0 && abs(p.vehicle.longitude - rc.1) < rs.1)
                     }
@@ -1887,11 +2041,8 @@ struct HuntView: View, Equatable {
                 }
                 let rest = onMapPins.filter { $0.id != currentSelectedId }
                 let loneSelected = onMapPins.filter { $0.id == currentSelectedId }.map { PinGroup(lead: $0, pins: [$0]) }
-                let grouped: [PinGroup] = if let rs = regionSpan {
-                    Wanted.group(rest, cellLon: pow(2, (log2(rs.1 / 10)).rounded()), latitude: 52.23) + loneSelected
-                } else {
-                    loneSelected + rest.map { PinGroup(lead: $0, pins: [$0]) }
-                }
+                let merged = regionSpan.map { Wanted.group(rest, across: $0.1, fineLimit: fineLimit) }
+                let grouped = (merged?.groups ?? rest.map { PinGroup(lead: $0, pins: [$0]) }) + loneSelected
                 let lone = grouped.filter { $0.pins.count == 1 }.map(\.lead)
 
                 func near(_ pin: WantedPin, screens: Double) -> Bool {
@@ -1913,10 +2064,11 @@ struct HuntView: View, Equatable {
                 let wraps = Wanted.wrapsOut(snapshot: snapshot, catalog: catalog, caught: stats,
                                             lat: fromCoord.0, lon: fromCoord.1, from: userCoord)
                 let shouldGlide = animated && lone.count(where: { near($0, screens: 1) }) <= glideLimit
-                return (stats: stats, next: next, placed: placed, coordinates: coordinates, wraps: wraps, shouldGlide: shouldGlide)
+                return (stats: stats, next: next, placed: placed, coordinates: coordinates, wraps: wraps, shouldGlide: shouldGlide,
+                        fine: merged?.fine ?? false)
             }.value
 
-            guard !Task.isCancelled, onScreen else { return }
+            guard !Task.isCancelled, turn.active, snapshot.fetched == service.snapshot?.fetched else { return }
 
             if recordsToCount != nil {
                 if let currentBookKey { bookState.storeHuntStats(result.stats, for: currentBookKey) }
@@ -1924,11 +2076,14 @@ struct HuntView: View, Equatable {
                 bookRead = true
                 bookKey = currentBookKey
             }
+            live.take(service)
             lastRouteFeed = routeBook?.feed
             computedOnce = true
             matches = result.placed
             if wrapsOut != result.wraps { wrapsOut = result.wraps }
 
+            if fine != result.fine { fine = result.fine }
+            if let regionSpan { turn.cell = Wanted.cell(across: regionSpan.1) }
             let pinsChanged = pins != result.next
             let coordsChanged = nowCoordinates != result.coordinates
             if pinsChanged || coordsChanged {
@@ -2096,8 +2251,7 @@ struct HuntView: View, Equatable {
 /// map's annotations through `_MapKit_SwiftUI`'s diffing pass.
 private struct HuntMapView: View, Equatable {
     nonisolated static func == (a: HuntMapView, b: HuntMapView) -> Bool {
-        MainActor.assumeIsolated { a.positionSnapshot == b.positionSnapshot }
-            && a.selectedId == b.selectedId
+        a.selectedId == b.selectedId
             && a.groups == b.groups
             && a.selectedPin == b.selectedPin
             && a.selectedTick == b.selectedTick
@@ -2110,8 +2264,8 @@ private struct HuntMapView: View, Equatable {
             && a.satellite == b.satellite
     }
 
-    let position: Binding<MapCameraPosition>
-    let positionSnapshot: MapCameraPosition
+    // Map observes the binding directly. View equality can run off the main actor.
+    @Binding var position: MapCameraPosition
     let selection: Binding<String?>
     let selectedId: String?
     let groups: [PinGroup]
@@ -2132,7 +2286,7 @@ private struct HuntMapView: View, Equatable {
     let onSelectedIdChanged: (String?) -> Void
 
     var body: some View {
-        Map(position: position, interactionModes: .all, selection: selection) {
+        Map(position: $position, interactionModes: .all, selection: selection) {
             if let pin = selectedPin {
                 // Its recent path, fading out behind it: along the streets once it's on its route.
                 let fixes = trails.trail(pin.id)
@@ -2338,6 +2492,10 @@ private struct WantedPinView: View {
 
 @Observable
 private final class MapTurn {
+    @ObservationIgnored var active = false
+    @ObservationIgnored var pending: MapCameraUpdateContext?
+    /// The zoom `HuntView.fine` was last decided at (`Wanted.cell`).
+    @ObservationIgnored var cell = 0.0
     /// Degrees clockwise from north.
     private(set) var heading: Double = 0
     /// The same in 5° steps, for the pins' arrows (eight of them, 45° apart): a smooth turn
@@ -2347,6 +2505,16 @@ private final class MapTurn {
     @ObservationIgnored private(set) var camera: MapCamera?
     /// Where it last came to rest.
     @ObservationIgnored private var settled: MapCamera?
+    /// The pins last handed to the map.
+    @ObservationIgnored private var groups: [PinGroup] = []
+
+    /// The array from last time when the pins are the same. The map keeps the whole array with
+    /// each pin and compares them all on an update: one rebuilt with the same pins was gone
+    /// through once per pin, seconds at a time on an iPhone 12. The very same array is equal at once.
+    func same(_ new: [PinGroup]) -> [PinGroup] {
+        if new != groups { groups = new }
+        return groups
+    }
 
     func update(_ camera: MapCamera) {
         self.camera = camera
@@ -2440,7 +2608,7 @@ private struct LegendSwatch: View {
                 .fill(filled ? Palette.routeInk : .clear)
                 .strokeBorder(Palette.routeInk, lineWidth: 1.5)
                 .frame(width: 12, height: 9)
-            Mono(text, size: 9.5, color: Palette.faint)
+            Mono(text, size: 9.5, color: Palette.sub)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -3088,12 +3256,17 @@ private struct MessageCard: View {
 }
 
 private extension View {
-    /// A card floating over the map. Solid: pins and street names showing through the
-    /// text made it hard to read.
-    func huntCard(radius: CGFloat = 20, stroke: Color = Palette.hairline) -> some View {
-        background(Palette.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).stroke(stroke))
-            .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+    /// A card floating over the map, drawn to look like the glass around it: its grey and its lit
+    /// top edge, but solid. Real glass this big is worked out again on every frame of a pan, and
+    /// pins and street names showing through the text made it hard to read.
+    func huntCard(radius: CGFloat = 20, stroke: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let rim = LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.07)], startPoint: .top, endPoint: .bottom)
+        return background {
+            shape.fill(Color(hex: 0x1C1F22))
+                .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+        }
+        .overlay(shape.strokeBorder(stroke.map(AnyShapeStyle.init) ?? AnyShapeStyle(rim), lineWidth: 1))
     }
 
     @ViewBuilder

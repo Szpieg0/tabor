@@ -746,11 +746,11 @@ Source: [Zakład Elektroniczny SiMS](https://pl.linkedin.com/posts/zak%C5%82ad-e
 
 ### #1940–1969 Yutong U12
 
-Yutongi to pierwsze elektryki MZA bez pantografu: ładują się tylko z kabla w zajezdni. W środku mają kolorowe oświetlenie LED, którego barwę ustawia kierowca, a zamiast lusterek kamery: kierowca patrzy na ekrany przy przednich słupkach.
+Yutongi to pierwsze elektryki MZA bez pantografu. Ładują się tylko z kabla w zajezdni, a kolor oświetlenia LED w środku wybiera kierowca. W porównaniu z pierwszą dostawą z 2024 roku w tych z 2026 zniknęły lusterka, które zastąpiły kamery, a na dachu pojawiły się panele fotowoltaiczne.
 
-*The Yutongs are MZA's first electrics without a pantograph: they charge only by cable at the depot. Inside, the LED lighting changes colour, set by the driver, and instead of mirrors there are cameras: the driver watches screens on the windscreen pillars.*
+*The Yutongs are MZA's first electric buses without a pantograph. They charge only by cable at the depot, and the driver can choose the colour of the interior LED lighting. Two things changed between the 2024 and 2026 deliveries. Cameras replaced the mirrors, and solar panels appeared on the roof.*
 
-Source: [Warszawikia, mza.waw.pl](https://warszawa.fandom.com/wiki/Yutong_U12)
+Source: [Warszawikia, mza.waw.pl](https://www.mza.waw.pl/wp-content/uploads/2025/07/Wybor-oferty-najkorzystniejszej-Zadanie-I.pdf#page=2)
 
 ### #1970, #1972–1975, #1977–1987 Yutong U12
 
@@ -768,11 +768,11 @@ Ikona TABOR-u jest narysowana na podstawie tego autobusu.
 
 ### #1976 Yutong U12
 
-Pod koniec października 2025 wystąpił w halloweenowym oklejeniu na pikniku na Ursynowie.
+26 października 2025 na specjalnej linii H1 dowoził pasażerów ze stacji metra Imielin na Strasznie Fajny Piknik w Arenie Ursynów. Na bokach miał dynie i duchy, a dolny pas był fioletowy zamiast czerwonego.
 
-*In late October 2025 it appeared in a Halloween wrap at a picnic in Ursynów.*
+*On 26 October 2025, decked out in pumpkins and ghosts, it ran on route H1 from Imielin metro station to the Halloween picnic at Arena Ursynów. The usual red stripe along the bottom was purple.*
 
-Source: [mza.waw.pl](https://www.mza.waw.pl)
+Source: [passa.waw.pl](https://www.passa.waw.pl/artykul/strasznie-fajny-piknik-ursynowskie-halloween,10230)
 
 ### #1990–1999 Ursus City Smile
 
