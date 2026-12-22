@@ -64,7 +64,10 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     // Before the app's limit, under its own: lookups mustn't use up a phone's polls.
     if (fleet) return withCors(await lookup(request, env, url));
-    return withCors(await handle(request, env, ctx, url));
+    const res = await handle(request, env, ctx, url);
+    // Cloudflare can ignore a version override while a deployment propagates.
+    if (request.headers.get('User-Agent') === 'tabor-monitor/1') res.headers.set('X-Tabor-Version', env.VERSION.id);
+    return withCors(res);
   },
 
   // The repo's GitHub Actions, started on time (bots.js).
@@ -83,7 +86,7 @@ async function handle(request, env, ctx, url) {
   const { success } = await env.PER_IP.limit({ key: ip });
   if (!success) return json({ result: 'Too many requests' }, 429);
 
-  if (request.method === 'GET' && url.pathname === '/v1/vehicles' && url.searchParams.get('type') === '1') count(request, env, ctx, 'feed');
+  if (request.method === 'GET' && url.pathname === '/v1/vehicles' && url.searchParams.get('type') === '2') count(request, env, ctx, 'feed');
   else if (request.method === 'GET' && url.pathname === '/v1/routes') count(request, env, ctx, 'routes');
   else if (request.method === 'POST' && url.pathname === '/v1/track') count(request, env, ctx, 'track');
 
@@ -107,21 +110,24 @@ async function handle(request, env, ctx, url) {
   if (type !== '1' && type !== '2') return json({ result: 'type must be 1 (buses) or 2 (trams)' }, 400);
 
   const cache = caches.default;
-  const freshKey = new Request(`https://cache.tabor/fresh/${type}`);
   const goodKey = new Request(`https://cache.tabor/good/${type}`);
   const downKey = new Request(`https://cache.tabor/down/${type}`);
 
-  const hit = await cache.match(freshKey);
-  if (hit) return reply(hit.body, 'HIT');
+  // Keep one copy through both windows. Look it up again on failure in case it
+  // expired or another request refreshed it while we waited for the city.
+  const last = await cache.match(goodKey);
+  const saved = Number(last?.headers.get('X-Tabor-Saved'));
+  if (last && Date.now() - saved < FRESH_SECONDS * 1000) return reply(last.body, 'HIT');
+  // A failed cleanup of the old stream shouldn't interrupt the refresh.
+  last?.body?.cancel().catch(() => {});
 
   const down = await cache.match(downKey);
   const feed = down ? null : await fetchFeed(type, env);
   if (feed) {
     const { body, source } = feed;
-    ctx.waitUntil(Promise.all([
-      cache.put(freshKey, cached(body, FRESH_SECONDS)),
-      cache.put(goodKey, cached(body, FALLBACK_SECONDS)),
-    ]));
+    const copy = cached(body, FALLBACK_SECONDS);
+    copy.headers.set('X-Tabor-Saved', String(Date.now()));
+    ctx.waitUntil(cache.put(goodKey, copy));
     // Which city service answered, for the logs: once it's always 'dane', the old key can go.
     console.log(`type ${type} from ${source}`);
     return reply(body, `MISS ${source}`);

@@ -303,19 +303,20 @@ private func sampleModel() -> VehicleModel {
     #expect(Wanted.huntRank(.onTest) == Tier.legendary.rank)
 }
 
-@Test func runningTrialBusesSayWhereToFindThem() {
+@Test func endedTrialBusesSayTheyreGone() {
     // ZTM's two trial buses from 16 Nov 2026, both from R-1 Woronicza (issue #120).
     let solaris = catalog.match(number: 960, kind: .bus).suggested
     #expect(solaris?.name == "Solaris Urbino 10.5 electric" && solaris?.tier == .onTest)
-    #expect(solaris?.whereToFind?.contains("LINE 107") == true)
     #expect(solaris?.name(of: 960) == "Solaris Urbino 10.5 IV electric")
     let irizar = catalog.match(number: 956, kind: .bus).suggested
     #expect(irizar?.name == "Irizar ie bus 12" && irizar?.tier == .onTest)
     // Back for a second trial: the dealer's demonstrator MZA first tried in autumn 2024.
     #expect(irizar?.note(of: 956)?.en.contains("autumn 2024") == true)
-    // Still running, so no end date yet, and outside the fleet % like every test bus.
+    // Both trials ended in December 2026: still in the book, outside the fleet % like every test
+    // bus, but they say they're no longer running.
     for m in [solaris, irizar] {
-        #expect(m?.trialOver == false && m?.regular == false)
+        #expect(m?.trialOver == true && m?.regular == false)
+        #expect(m?.whereToFind?.contains("NO LONGER RUNNING") == true)
         #expect(m?.batches.first?.depotCode == "R-1")
     }
 }
@@ -1019,6 +1020,28 @@ private func nearby(_ vehicles: [LiveVehicle]) -> [NearbyVehicle] {
     #expect(throws: LiveFeed.Failure.message("Service unavailable")) {
         try LiveFeed.parse(Data(#"{"message":"Service unavailable"}"#.utf8), kind: .tram)
     }
+}
+
+@Test func waitsForTheCitysNextBatch() {
+    func wait(bus: TimeInterval?, tram: TimeInterval = 1, ahead: TimeInterval? = nil) -> TimeInterval? {
+        func v(_ kind: VehicleKind, _ age: TimeInterval) -> LiveVehicle {
+            LiveVehicle(number: 1, kind: kind, line: "1", latitude: 52, longitude: 21, time: fixtureNow - age)
+        }
+        let rows = [v(.tram, tram)] + [bus, ahead.map { -$0 }].compactMap { $0 }.map { v(.bus, $0) }
+        return LiveFeed.untilNextBatch(after: LiveSnapshot(vehicles: rows, fetched: fixtureNow), now: fixtureNow)
+    }
+    // In step: two seconds after a batch, the next is due in ten.
+    #expect(wait(bus: 3) == 10)
+    // Opened at some other moment: a shorter first wait, but never straight away.
+    #expect(wait(bus: 6) == 7)
+    #expect(wait(bus: 11) == 5)
+    // An old copy, the new batch being out already: in step with the one after.
+    #expect(wait(bus: 14) == 9)
+    #expect(wait(bus: 28) == 5)
+    // Late, no buses, or a clock that runs ahead.
+    #expect(wait(bus: 60) == nil)
+    #expect(wait(bus: nil) == nil)
+    #expect(wait(bus: 3, ahead: 300) == 10)
 }
 
 @Test func distanceAndNearby() {

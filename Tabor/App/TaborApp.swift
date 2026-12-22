@@ -10,6 +10,9 @@ struct TaborApp: App {
         ShotFile.prepare()
         // Every launch lands on CATCH: get the camera built while the first screen is.
         CameraModel.shared.prepare { LaunchTiming.mark("configured") }
+        // Opening the book and the fleet doesn't need the main thread, which has the first
+        // screen to set up before it asks for either.
+        Task.detached(priority: .userInitiated) { _ = TaborStore.container }
     }
 
     var body: some Scene {
@@ -286,7 +289,10 @@ struct RootView: View {
                 .ignoresSafeArea(.keyboard)
         }
         .background(Palette.bg.ignoresSafeArea())
-        .background { BookChores(badges: badges).equatable() }
+        .background {
+            BookWatch().equatable()
+            BookChores(badges: badges).equatable()
+        }
         .environment(router)
         .environment(undo)
         .environment(\.wide, wide)
@@ -417,70 +423,84 @@ struct RootView: View {
     private func keeps(_ tab: AppTab) -> Bool { router.tab == tab || router.opened.contains(tab) }
 }
 
+/// Has the book read again whenever it changes (`BookState`). A view of its own, with the only
+/// whole-book query outside the tabs, so `RootView` holds none: its body runs on every tab
+/// switch. It reads no catch itself: that would run this for every field of every one of them.
+private struct BookWatch: View, Equatable {
+    nonisolated static func == (a: BookWatch, b: BookWatch) -> Bool { true }
+
+    @Query private var sightings: [Sighting]
+
+    var body: some View {
+        let _ = sightings.count
+        let _ = BookState.shared.bookChanged()
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            // The query says when catches come and go; an edit to one is a save all the same.
+            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)) { _ in
+                BookState.shared.bookChanged()
+            }
+    }
+}
+
 /// What follows from the book changing: stickers kept small, the lists' pictures made ahead,
-/// badges, weather, widgets. A view of its own, with the only whole-book query outside the
-/// tabs, so `RootView` holds none: its body runs on every tab switch, and with the book in
-/// it each switch went through every catch twice over.
+/// badges, weather, widgets.
 private struct BookChores: View, Equatable {
     nonisolated static func == (a: BookChores, b: BookChores) -> Bool { true }
 
     let badges: BadgeTracker
-    @Query private var sightings: [Sighting]
+    private let book = BookState.shared
     @Environment(\.modelContext) private var context
     @Environment(Router.self) private var router
 
-    private struct VehicleKey: Hashable {
-        let modelId: String
-        let number: Int
-    }
-
-    private struct ChoresKeys: Equatable {
-        let pictureKey: Int
-        let recordsKey: Int
-        let huntKey: Int
-        let bookKey: Int
-        let meKey: Int
-        let widgetKey: String
-    }
+    @State private var widgetRefresh = 0
 
     var body: some View {
-        let keys = choresKeys
+        let keys = book.keys
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onChange(of: keys, initial: true) { _, current in
-                BookState.shared.update(huntKey: current.huntKey, bookKey: current.bookKey, meKey: current.meKey)
-            }
             // Stickers from before they were kept as HEIC, or from a restored backup: once the
             // first screen has settled.
             .task {
                 try? await Task.sleep(for: .seconds(3))
-                await TaborStore.compactStickers(sightings, in: context)
+                guard book.rows.contains(where: { $0.stickerFile?.hasSuffix(".png") == true }) else { return }
+                await TaborStore.compactStickers((try? context.fetch(FetchDescriptor<Sighting>())) ?? [], in: context)
             }
             // The lists' small pictures, made ahead of time and out of the way (`ThumbStore`).
-            .task(id: keys.pictureKey, priority: .utility) {
-                guard await settled() else { return }
-                await ThumbStore.fill(VehicleSightings(sightings).smallCopies)
+            .task(id: keys?.pictures, priority: .utility) {
+                guard keys != nil, await settled() else { return }
+                let rows = book.rows
+                let wanted = await Task.detached(priority: .utility) { PicturesByVehicle(rows).smallCopies }.value
+                await ThumbStore.fill(wanted)
             }
             // Badges: celebrate anything newly earned, and fill in weather for the weather ones.
             // A catch saves more than once in its first seconds (pictures, place, weather): let
             // it settle, then work the rules out off the main thread, which animates the book.
-            .task(id: keys.recordsKey) {
+            .task(id: keys?.records) {
                 let catalog = Fleet.catalog
-                guard await settled() else { return }
-                let records = sightings.map(\.record)
+                guard keys != nil, await settled() else { return }
+                let records = book.rows.map(\.record)
                 let earned = await Task.detached(priority: .utility) { Achievements.evaluate(records, catalog: catalog) }.value
                 guard !Task.isCancelled else { return }
                 BookState.shared.storeBadges(earned, for: records)
                 if badges.update(earned) { router.badgeEarned() }
-                await WeatherService.backfill(sightings, context: context)
+                let unweathered = FetchDescriptor<Sighting>(predicate: #Predicate { $0.weatherCode == nil && $0.latitude != nil })
+                await WeatherService.backfill((try? context.fetch(unweathered)) ?? [], context: context)
             }
             // Refresh the Home / Lock Screen widgets whenever what they show could have changed.
-            .task(id: keys.widgetKey) {
-                guard await settled() else { return }
-                await WidgetBridge.publish(sightings, key: keys.widgetKey)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                widgetRefresh += 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                widgetRefresh += 1
+            }
+            .task(id: "\(widgetRefresh)|\(keys?.widget ?? "")") {
+                guard let keys, await settled() else { return }
+                await WidgetBridge.publish(book.rows, key: keys.widget)
                 // A tracked vehicle just went into the book: its Live Activity says so and ends.
-                TrackService.shared.endCaught(sightings)
+                TrackService.shared.endCaught(book.rows)
             }
     }
 
@@ -488,96 +508,6 @@ private struct BookChores: View, Equatable {
     /// was replaced by a newer one).
     private func settled() async -> Bool {
         (try? await Task.sleep(for: .seconds(2))) != nil
-    }
-
-    private var choresKeys: ChoresKeys {
-        var pictureHasher = Hasher()
-        var recordsHasher = Hasher()
-        var huntHasher = Hasher()
-        var bookHasher = Hasher()
-        var meHasher = Hasher()
-        var vehicles = Set<VehicleKey>()
-        var latest: Sighting?
-        var coverIds: [String] = []
-
-        for s in sightings {
-            pictureHasher.combine(s.stickerFile)
-            pictureHasher.combine(s.photoFile)
-            pictureHasher.combine(s.cover)
-
-            recordsHasher.combine(s.number)
-            recordsHasher.combine(s.modelId)
-            recordsHasher.combine(s.date)
-            recordsHasher.combine(s.line)
-            recordsHasher.combine(s.district)
-            recordsHasher.combine(s.street)
-            recordsHasher.combine(s.latitude)
-            recordsHasher.combine(s.longitude)
-            recordsHasher.combine(s.weatherCode)
-            recordsHasher.combine(s.temperature)
-            recordsHasher.combine(s.stickerFile != nil)
-            recordsHasher.combine(s.pairedWith)
-            recordsHasher.combine(s.wrap)
-
-            huntHasher.combine(s.number)
-            huntHasher.combine(s.modelId)
-            huntHasher.combine(s.date)
-            huntHasher.combine(s.wrap)
-
-            bookHasher.combine(s.id)
-            bookHasher.combine(s.number)
-            bookHasher.combine(s.modelId)
-            bookHasher.combine(s.date)
-            bookHasher.combine(s.photoFile)
-            bookHasher.combine(s.stickerFile)
-            bookHasher.combine(s.cover)
-            bookHasher.combine(s.wrap)
-
-            meHasher.combine(s.id)
-            meHasher.combine(s.number)
-            meHasher.combine(s.modelId)
-            meHasher.combine(s.date)
-            meHasher.combine(s.latitude)
-            meHasher.combine(s.longitude)
-            meHasher.combine(s.street)
-            meHasher.combine(s.district)
-            meHasher.combine(s.line)
-            meHasher.combine(s.photoFile)
-            meHasher.combine(s.stickerFile)
-            meHasher.combine(s.weatherCode)
-            meHasher.combine(s.temperature)
-            meHasher.combine(s.pairedWith)
-            meHasher.combine(s.cover)
-            meHasher.combine(s.wrap)
-
-            vehicles.insert(VehicleKey(modelId: s.modelId, number: s.number))
-            if let current = latest {
-                if current.date < s.date { latest = s }
-            } else {
-                latest = s
-            }
-            if s.cover == true { coverIds.append(s.id.uuidString) }
-        }
-
-        let widgetKey = [
-            String(sightings.count),
-            String(vehicles.count),
-            latest?.id.uuidString,
-            latest?.modelId,
-            latest.map { String($0.number) },
-            latest?.stickerFile,
-            latest?.photoFile,
-            coverIds.sorted().joined(),
-        ].map { $0 ?? "-" }.joined(separator: "|")
-
-        return ChoresKeys(
-            pictureKey: pictureHasher.finalize(),
-            recordsKey: recordsHasher.finalize(),
-            huntKey: huntHasher.finalize(),
-            bookKey: bookHasher.finalize(),
-            meKey: meHasher.finalize(),
-            widgetKey: widgetKey
-        )
     }
 }
 

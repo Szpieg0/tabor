@@ -1,10 +1,11 @@
 import CoreLocation
 import Foundation
 
-/// Live GPS for every ZTM bus and tram, from Warsaw's open-data API. Polls every 10 s while
-/// the HUNT map is up and every 30 s on the camera. Off those two it keeps going for a
-/// minute, so trails are still drawn if you hop back to HUNT, then stops: on mobile data a
-/// poll every 30 s kept the radio from ever going idle while you leafed through the book.
+/// Live GPS for every ZTM bus and tram, from Warsaw's open-data API. Polls about every 10 s
+/// while the HUNT map is up, just after each new batch, and every 30 s on the camera. Off
+/// those two it keeps going for a minute, so trails are still drawn if you hop back to HUNT,
+/// then stops: on mobile data a poll every 30 s kept the radio from ever going idle while you
+/// leafed through the book.
 /// Low Power Mode slows HUNT to 20 s and drops the minute. Never in the background.
 /// It comes through TABOR's proxy (proxy/ in the repo), which holds the city key, unless
 /// you've typed your own key into Settings. With neither, everything live is quietly off.
@@ -14,6 +15,7 @@ final class LiveFleetService {
 
     /// A key typed into Settings goes straight to the city instead of through the proxy.
     static let keyOverrideKey = "umApiKey"
+    /// HUNT's rate when the city's next batch can't be timed (`LiveFeed.untilNextBatch`).
     static let interval: Duration = .seconds(10)
     /// Off HUNT: a third of the rate. A poll is only ~36 KB compressed, but each one wakes
     /// the radio, and trails don't need more.
@@ -89,7 +91,8 @@ final class LiveFleetService {
 
     private var pollInterval: Duration {
         guard fast else { return Self.idleInterval }
-        return LowPower.shared.on ? Self.lowPowerInterval : Self.interval
+        if LowPower.shared.on { return Self.lowPowerInterval }
+        return snapshot.flatMap { LiveFeed.untilNextBatch(after: $0) }.map { .seconds($0) } ?? Self.interval
     }
 
     /// A screen that uses the feed is open, or one closed less than `grace` ago.
@@ -101,11 +104,13 @@ final class LiveFleetService {
 
     /// The app client only keeps the feed (and trails) going; it doesn't ask for location.
     func start(_ client: String, precise: Bool = false) {
+        let wasFast = fast
         clients.insert(client)
         if client != Self.appClient {
             LocationService.shared.startUpdating("live-\(client)", precise: precise)
         }
         guard poller == nil else {
+            if fast, !wasFast { return retime() }
             // A live screen opening mid-way through a slow wait gets a fresh snapshot now if
             // it's due; the poller picks up the screen's rate after its current sleep.
             if client != Self.appClient, fresh(maxAge: fast ? 10 : 30) == nil { Task { await refresh() } }
@@ -147,6 +152,20 @@ final class LiveFleetService {
                     return
                 }
             }
+        }
+    }
+
+    /// HUNT opened during the camera's slow wait, which could leave it 30 s without a refresh:
+    /// go by HUNT's rate from here. A recent snapshot still counts, so hopping between tabs
+    /// doesn't ask any more often.
+    private func retime() {
+        poller?.cancel()
+        guard fresh(maxAge: 10) != nil else { return startPolling() }
+        let wait = pollInterval
+        poller = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, !Task.isCancelled else { return }
+            if self.wanted { self.startPolling() } else { self.poller = nil }
         }
     }
 

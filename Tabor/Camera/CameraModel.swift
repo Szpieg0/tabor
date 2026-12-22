@@ -26,8 +26,17 @@ final class CameraModel: NSObject, @unchecked Sendable {
     /// e.g. [0.5, 1, 2, 5] on an iPhone 16 Pro.
     private(set) var zoomStops: [CGFloat] = [1]
     private(set) var zoomRange: ClosedRange<CGFloat> = 1...1
-    /// Device zoom factor that the UI calls 1× (the main lens on a virtual device).
-    @ObservationIgnored private var zoomScale: CGFloat = 1
+    /// The ultra-wide is in, on its own, for zooms under 1×; otherwise the main camera
+    /// (`mainCamera`). Only touched on sessionQueue.
+    @ObservationIgnored private var wide = false
+    /// The ultra-wide's zoom factor that the UI calls 1×; nil on a phone without one.
+    /// Only touched on sessionQueue.
+    @ObservationIgnored private var wideScale: CGFloat?
+    /// The zoom last asked for. Only touched on sessionQueue.
+    @ObservationIgnored private var wantedZoom: CGFloat = 1
+    /// Goes up with every zoom, so a lens change waiting for a finger to rest can tell it
+    /// moved on. Only touched on sessionQueue.
+    @ObservationIgnored private var zoomTurn = 0
     /// Camera Control's zoom slider is showing its full overlay; the on-screen zoom
     /// buttons step aside, as in the Camera app.
     private(set) var controlsFullscreen = false
@@ -90,17 +99,25 @@ final class CameraModel: NSObject, @unchecked Sendable {
     var lastCaptureError: String? { lock.withLock { _lastCaptureError } }
     /// The camera's heat level (for debug mode).
     var pressure: String { lock.withLock { _pressure } }
-    /// The viewfinder is drawing frames (`CameraPreview`'s `onPreviewing`), for CATCH's
-    /// watchdog. Main thread only.
+    /// Last preview notification, only for logging. A stop can go unreported.
     @ObservationIgnored var previewing = false
-    /// Hooks into the mounted `CameraPreview` so leaving CATCH can snapshot the live viewfinder
-    /// right before `session.stopRunning()` clears it, preventing a black flash on return.
-    @ObservationIgnored var onFreezePreview: (() -> Void)?
+    @ObservationIgnored weak var previewView: CameraPreview.PreviewView?
 
     @MainActor
     func freezePreview() {
-        guard previewing else { return }
-        onFreezePreview?()
+        guard previewLayer.isPreviewing else { return }
+        previewView?.freeze()
+    }
+
+    /// A stop and restart can pass without an isPreviewing change. Check the mounted
+    /// layer itself so the last shot's blur can't stay up until the next notification.
+    @MainActor @discardableResult
+    func resumePreview() -> Bool {
+        guard wantsRunning, let view = previewView, view.active, view.window != nil,
+              previewLayer.superlayer === view.layer, !previewLayer.bounds.isEmpty,
+              previewLayer.isPreviewing else { return false }
+        view.unfreeze(animated: true)
+        return true
     }
 
     /// Debug builds' camera diary (`CameraLog`); nothing in release or on the Lock Screen.
@@ -151,7 +168,10 @@ final class CameraModel: NSObject, @unchecked Sendable {
                 cont.resume(returning: result)
             }
         }
-        if let result, isCurrent(turn) { status = result }
+        if let result, isCurrent(turn) {
+            status = result
+            if result == .running { resumePreview() }
+        }
         return turn
     }
 
@@ -227,6 +247,8 @@ final class CameraModel: NSObject, @unchecked Sendable {
     /// Called on sessionQueue.
     private func startSession() -> Status {
         guard configure() else { return Self.hasCamera ? .failed : .unavailable }
+        // A lens the zoom asked for just as the camera stopped.
+        changeLens()
         if !session.isRunning { session.startRunning() }
         if !session.isRunning {
             if session.isInterrupted { return .interrupted }
@@ -243,7 +265,6 @@ final class CameraModel: NSObject, @unchecked Sendable {
 
     private func didStart() {
         lastStart = .now
-        sessionQueue.async { self.addLenses() }
     }
 
     private func started(since request: ContinuousClock.Instant) -> Bool {
@@ -328,7 +349,8 @@ final class CameraModel: NSObject, @unchecked Sendable {
             record("interruption ended")
             sessionQueue.async {
                 guard self.wantsRunning else { return }
-                let status = self.session.isRunning ? .running : self.startSession()
+                // iOS may have resumed it by itself already.
+                let status = self.startSession()
                 Task { @MainActor in self.status = status }
             }
         }
@@ -390,12 +412,7 @@ final class CameraModel: NSObject, @unchecked Sendable {
     private func configure() -> Bool {
         if configured { return true }
         trace("building the session")
-        // The main lens on its own: it starts in about half the time the multi-lens camera
-        // takes (0.6 s against 1.05 s on an iPhone 16 Pro, #107), and a bus doesn't wait.
-        // `addLenses` brings in the others once it's running.
-        guard let cam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              let input = try? AVCaptureDeviceInput(device: cam)
-        else { return false }
+        guard let cam = Self.mainCamera, let input = try? AVCaptureDeviceInput(device: cam) else { return false }
 
         session.beginConfiguration()
         session.sessionPreset = .photo
@@ -408,46 +425,103 @@ final class CameraModel: NSObject, @unchecked Sendable {
         // Every shot asks for .balanced: a .quality pipeline only made the session slower to start.
         photoOutput.maxPhotoQualityPrioritization = .balanced
         session.commitConfiguration()
+        wide = false
+        wantedZoom = 1
+        planZoom()
         use(cam)
         configured = true
         return true
     }
 
-    /// Called on sessionQueue, once the main lens is running: swaps in the multi-lens camera,
-    /// so 0.5× and 5× are real lenses. A shot asked for meanwhile waits for the swap.
-    private func addLenses() {
-        guard wantsRunning, configured, session.isRunning, device?.isVirtualDevice == false,
-              let cam = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
-                ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back),
+    /// Every lens the phone has, as one camera; nil when that's just the main one.
+    private static var allLenses: AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+    }
+
+    /// What CATCH runs on. A multi-lens camera keeps all its lenses powered, zoomed or not: on
+    /// an iPhone 16 Pro CATCH took 24% of the battery an hour with three, 21.6% with the main
+    /// and the telephoto, 18% with the main alone. The telephoto stays in on phones that have
+    /// one: brought in only for a tap on 5×, it took seconds to get a sharp picture, and a bus
+    /// doesn't wait. The ultra-wide comes in when it's asked for (`changeLens`).
+    private static var mainCamera: AVCaptureDevice? {
+        (allLenses?.deviceType == .builtInTripleCamera
+            ? AVCaptureDevice.default(.builtInDualCamera, for: .video, position: .back) : nil)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
+    /// Called on sessionQueue. Whether the zoom asked for needs the other camera.
+    private var needsChange: Bool { wide != (wideScale != nil && wantedZoom < 0.995) }
+
+    /// Called on sessionQueue. Between the main camera and the ultra-wide, if the zoom needs it:
+    /// about 0.3 s, which the old picture blurs and zooms through. A shot asked for meanwhile waits for it.
+    private func changeLens() {
+        // Not under a shot being taken: it's looked at again once that's done.
+        guard configured, needsChange, photoContinuation == nil,
+              let cam = wide ? Self.mainCamera : AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back),
               let input = try? AVCaptureDeviceInput(device: cam),
               let old = session.inputs.first
         else { return }
+        let began = Date()
+        let lit = device?.torchMode == .on
+        let live = session.isRunning
+        let shown = device.map { $0.videoZoomFactor / (wide ? wideScale ?? 1 : 1) } ?? 1
+        let ratio = wantedZoom / shown
+        if live { DispatchQueue.main.async { self.previewView?.freeze(zoomingBy: ratio) } }
         session.beginConfiguration()
         session.removeInput(old)
-        guard session.canAddInput(input) else {
+        if session.canAddInput(input) {
+            session.addInput(input)
+            wide.toggle()
+            // Zoomed before it starts, so its first picture is already the right one.
+            setFactor(on: cam)
+            session.commitConfiguration()
+            // The new camera starts on its own frame rate.
+            slowed = nil
+            use(cam)
+            trace("\(wide ? "ultra-wide" : "main camera") in: \(Self.ms(since: began)) ms")
+            // The old one's torch went with it.
+            if lit { relight(cam) }
+        } else {
             session.addInput(old)
             session.commitConfiguration()
-            return
         }
-        session.addInput(input)
-        session.commitConfiguration()
-        trace("multi-lens camera in")
-        // The new camera starts on its own frame rate.
-        slowed = nil
-        use(cam)
-        // The main lens's torch went with it.
-        Task { @MainActor in self.torchOn = false }
+        if live { DispatchQueue.main.async { self.resumePreview() } }
     }
 
-    /// Called on sessionQueue. Everything that follows the camera in use: zoom stops, focus,
-    /// Camera Control's slider, which way up the phone is, and how hot it's running.
-    private func use(_ cam: AVCaptureDevice) {
-        // A virtual (multi-lens) device hands off between the physical cameras by itself as
-        // the zoom factor crosses each switch-over point, so 0.5× really is the ultra-wide
-        // and 5× the telephoto — not a digital crop of the main lens.
+    /// Called on sessionQueue.
+    private func relight(_ cam: AVCaptureDevice) {
+        var on = false
+        if cam.hasTorch, cam.isTorchModeSupported(.on), (try? cam.lockForConfiguration()) != nil {
+            cam.torchMode = .on
+            cam.unlockForConfiguration()
+            on = true
+        }
+        Task { @MainActor in self.torchOn = on }
+    }
+
+    /// Called on sessionQueue. The camera's own zoom factor for the zoom asked for.
+    private func factor(on cam: AVCaptureDevice) -> CGFloat {
+        min(max(wantedZoom * (wide ? wideScale ?? 1 : 1), cam.minAvailableVideoZoomFactor), cam.maxAvailableVideoZoomFactor)
+    }
+
+    /// Called on sessionQueue.
+    private func setFactor(on cam: AVCaptureDevice, smooth: Bool = false) {
+        guard (try? cam.lockForConfiguration()) != nil else { return }
+        let factor = factor(on: cam)
+        if smooth { cam.ramp(toVideoZoomFactor: factor, withRate: 12) } else { cam.videoZoomFactor = factor }
+        cam.unlockForConfiguration()
+    }
+
+    /// Called on sessionQueue. The zoom stops, from every lens the phone has, in use or not.
+    private func planZoom() {
+        guard let cam = Self.allLenses ?? Self.mainCamera else { return }
+        // Where a multi-lens camera hands over from one lens to the next. 0.5× really is the
+        // ultra-wide and 5× the telephoto, not a digital crop of the main lens.
         let switchOvers = cam.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
         let hasUltraWide = cam.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
         let scale = hasUltraWide ? (switchOvers.first ?? 1) : 1
+        wideScale = hasUltraWide ? scale : nil
         var stops = Set(([1] + switchOvers).map { ($0 / scale * 10).rounded() / 10 })
         if hasUltraWide { stops.insert(0.5) }
         // The 48MP main sensor gives a clean 2× crop (like the Camera app); add it when the
@@ -458,14 +532,6 @@ final class CameraModel: NSObject, @unchecked Sendable {
         // A bus pulling away is gone before a pinch gets there (#47): one tap to twice the
         // longest lens (10× on a 5× telephoto), where its number is big enough to read.
         if let longest = stops.max() { stops.insert(min(longest * 2, maxUI)) }
-
-        // Buses are big and far: continuous focus, and start on the main lens (1×).
-        try? cam.lockForConfiguration()
-        if cam.isFocusModeSupported(.continuousAutoFocus) { cam.focusMode = .continuousAutoFocus }
-        if cam.isSmoothAutoFocusSupported { cam.isSmoothAutoFocusEnabled = true }
-        cam.videoZoomFactor = max(cam.minAvailableVideoZoomFactor, min(scale, cam.maxAvailableVideoZoomFactor))
-        cam.unlockForConfiguration()
-        zoomScale = scale
         let sortedStops = stops.filter { $0 >= minUI - 0.01 && $0 <= maxUI + 0.01 }.sorted()
         Task { @MainActor in
             self.zoomStops = sortedStops
@@ -473,6 +539,17 @@ final class CameraModel: NSObject, @unchecked Sendable {
             self.zoom = 1
         }
         addZoomControl(range: minUI...max(minUI, maxUI), stops: sortedStops)
+    }
+
+    /// Called on sessionQueue. Everything that follows the camera in use: focus, zoom, which
+    /// way up the phone is, and how hot it's running.
+    private func use(_ cam: AVCaptureDevice) {
+        // Buses are big and far: continuous focus. Not the smooth kind: Apple means that for
+        // filming, and it's slower.
+        try? cam.lockForConfiguration()
+        if cam.isFocusModeSupported(.continuousAutoFocus) { cam.focusMode = .continuousAutoFocus }
+        cam.unlockForConfiguration()
+        setFactor(on: cam)
 
         #if CAPTURE_EXTENSION
         followGravity()
@@ -565,18 +642,26 @@ final class CameraModel: NSObject, @unchecked Sendable {
     /// Sets the zoom in Camera-app terms (0.5, 1, 2, 5…). Buttons ramp smoothly; pinch
     /// sets it directly so it tracks the fingers.
     func setZoom(_ value: CGFloat, smooth: Bool, fromControl: Bool = false) {
-        guard let d = device else { return }
         let ui = min(max(value, zoomRange.lowerBound), zoomRange.upperBound)
         zoom = ui
         // The slider only takes its own steps: show the nearest.
         if !fromControl, let near = zoomDetents.min(by: { abs($0 - Float(ui)) < abs($1 - Float(ui)) }) {
             zoomSlider?.value = near
         }
-        let factor = min(max(ui * zoomScale, d.minAvailableVideoZoomFactor), d.maxAvailableVideoZoomFactor)
+        // A slide of the finger or of Camera Control, rather than a tap on a stop.
+        let sliding = !smooth || fromControl
         sessionQueue.async {
-            guard (try? d.lockForConfiguration()) != nil else { return }
-            if smooth { d.ramp(toVideoZoomFactor: factor, withRate: 12) } else { d.videoZoomFactor = factor }
-            d.unlockForConfiguration()
+            self.wantedZoom = ui
+            self.zoomTurn += 1
+            // Back from the ultra-wide mid-slide: its crop shows the way until the finger
+            // rests, so sliding to and fro past 1× doesn't change lens each time.
+            let later = sliding && self.wide && self.needsChange
+            if self.needsChange, !later { return self.changeLens() }
+            guard let d = self.device else { return }
+            self.setFactor(on: d, smooth: smooth)
+            guard later else { return }
+            let turn = self.zoomTurn
+            self.sessionQueue.asyncAfter(deadline: .now() + 0.25) { if turn == self.zoomTurn { self.changeLens() } }
         }
     }
 
@@ -602,7 +687,6 @@ final class CameraModel: NSObject, @unchecked Sendable {
         }
         zoomDetents = detents
         session.beginConfiguration()
-        // The main lens's slider, when the other lenses come in.
         session.controls.forEach(session.removeControl)
         if session.canAddControl(slider) { session.addControl(slider) }
         session.commitConfiguration()
@@ -664,6 +748,8 @@ extension CameraModel: AVCapturePhotoCaptureDelegate {
         sessionQueue.async {
             self.photoContinuation?.resume(returning: CapturedPhoto(data: data, angle: self.photoAngle))
             self.photoContinuation = nil
+            // A lens the zoom asked for while the shot was being taken.
+            if self.wantsRunning { self.changeLens() }
         }
     }
 }
@@ -701,10 +787,15 @@ struct CameraPreview: UIViewRepresentable {
         var active = true
         /// Softly blurred snapshot of the last live frame while the camera is stopped off CATCH.
         private var cover: UIView?
+        /// Set while the cover is a change of lens.
+        private var coverZoom: CGFloat?
+        private var blurring: UIViewPropertyAnimator?
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            cover?.frame = bounds
+            // Not its frame: a change of lens scales it.
+            cover?.bounds.size = bounds.size
+            cover?.center = CGPoint(x: bounds.midX, y: bounds.midY)
             guard previewLayer.superlayer === layer else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -714,7 +805,10 @@ struct CameraPreview: UIViewRepresentable {
 
         /// Captures the live preview frame behind a soft dark blur before `session.stopRunning()`
         /// clears the preview layer to black.
-        func freeze() {
+        /// With `zoomingBy`, for a change of lens while the camera is on screen: how much bigger
+        /// things will be in the next picture. The old one blurs a little and heads that way,
+        /// and `unfreeze` lands it in the new one, so it reads as one zoom.
+        func freeze(zoomingBy ratio: CGFloat? = nil) {
             guard bounds.width > 0, bounds.height > 0, cover == nil else { return }
             let container = UIView(frame: bounds)
             container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -725,24 +819,59 @@ struct CameraPreview: UIViewRepresentable {
                 snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 container.addSubview(snap)
             }
-            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+            let effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            let blur = UIVisualEffectView(effect: ratio == nil ? effect : nil)
             blur.frame = container.bounds
             blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             container.addSubview(blur)
             addSubview(container)
             cover = container
+            guard let ratio else { return }
+            let zoom = min(max(ratio, 0.5), 2)
+            coverZoom = zoom
+            // Slow, and stopped part-way by `unfreeze`: the whole of it is a dark sheet.
+            let animator = UIViewPropertyAnimator(duration: 1, curve: .linear) { blur.effect = effect }
+            animator.pausesOnCompletion = true
+            animator.startAnimation()
+            blurring = animator
+            // Shrinking now would show its edges: going out, that waits for the new picture.
+            guard zoom > 1 else { return }
+            UIView.animate(withDuration: 0.35, delay: 0, options: .curveEaseIn) {
+                container.transform = CGAffineTransform(scaleX: 1 + (zoom - 1) * 0.7, y: 1 + (zoom - 1) * 0.7)
+            }
         }
 
         func unfreeze(animated: Bool) {
             guard let existing = cover else { return }
+            let zoom = coverZoom, animator = blurring
             cover = nil
+            coverZoom = nil
+            blurring = nil
+            animator?.pauseAnimation()
             guard animated else {
+                animator?.stopAnimation(true)
                 existing.removeFromSuperview()
                 return
             }
+            if let zoom, zoom < 1 {
+                // The wider picture starts where the old one was, and pulls back with it.
+                let back = CABasicAnimation(keyPath: "transform.scale")
+                back.fromValue = 1 / zoom
+                back.toValue = 1
+                back.duration = 0.35
+                back.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                previewLayer.add(back, forKey: "lens")
+            }
+            if let zoom {
+                UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    existing.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+                }
+            }
+            // Gone before the zoom ends, or the old picture's edges show as it shrinks.
             UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 existing.alpha = 0
             } completion: { _ in
+                animator?.stopAnimation(true)
                 existing.removeFromSuperview()
             }
         }
@@ -762,11 +891,11 @@ struct CameraPreview: UIViewRepresentable {
         v.addGestureRecognizer(UITapGestureRecognizer(target: v, action: #selector(PreviewView.tapped)))
         v.onTap = onTap
         v.onPreviewing = onPreviewing
-        model?.onFreezePreview = { [weak v] in v?.freeze() }
+        model?.previewView = v
         v.previewingWatch = layer.observe(\.isPreviewing, options: [.initial, .new]) { [weak v] layer, _ in
-            let on = layer.isPreviewing
             DispatchQueue.main.async {
-                guard let v else { return }
+                guard let v, layer.superlayer === v.layer else { return }
+                let on = layer.isPreviewing
                 if on, v.active { v.unfreeze(animated: true) }
                 v.onPreviewing?(on)
             }
@@ -779,7 +908,7 @@ struct CameraPreview: UIViewRepresentable {
         v.active = active
         v.onTap = onTap
         v.onPreviewing = onPreviewing
-        model?.onFreezePreview = { [weak v] in v?.freeze() }
+        guard layer.superlayer === v.layer else { return }
         if !wasActive, active, layer.isPreviewing {
             v.unfreeze(animated: false)
         }

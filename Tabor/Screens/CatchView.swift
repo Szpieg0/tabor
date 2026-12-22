@@ -71,6 +71,15 @@ struct BookBefore {
     var stats = CollectionStats(sightings: [])
     /// Days in a row, counting this catch's day.
     var streak = 0
+
+    /// The book as it is now, for a catch made on `date`. Counted off the main thread, which
+    /// is about to bring the reveal in.
+    static func now(for date: Date) async -> BookBefore {
+        let rows = await BookState.shared.current()
+        return await Task.detached(priority: .userInitiated) {
+            BookBefore(stats: CollectionStats(sightings: rows.map(\.record)), streak: Streak.days(rows.map(\.date) + [date]))
+        }.value
+    }
 }
 
 struct CatchView: View, Equatable {
@@ -314,7 +323,11 @@ struct CatchView: View, Equatable {
         }
         .onChange(of: scenePhase) { old, phase in
             CameraLog.note("scene \(phase)")
-            if phase == .active, visible, !router.hasReveal { live.start("camera") }
+            if phase == .active, visible, !router.hasReveal {
+                live.start("camera")
+                // An Action Button start can capture an inactive scene in the watchdog task.
+                if camera.wantsRunning { watch() }
+            }
             // On the way back in rather than once active: the app is in front for a third to
             // half a second before it's active, and the camera takes about a quarter to start.
             if old == .background, phase != .background, !router.hasReveal, visible {
@@ -463,7 +476,7 @@ struct CatchView: View, Equatable {
         watchdog?.cancel()
         watchdog = Task {
             try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, !camera.previewing, wantsPicture else { return }
+            guard !Task.isCancelled, wantsPicture, !camera.resumePreview() else { return }
             if rebuilt {
                 camera.noPicture()
             } else {
@@ -1207,6 +1220,8 @@ struct CatchView: View, Equatable {
             Haptics.shared.nope()
             return
         }
+        // From the shutter on, not once the number's read: where you stood, and in sooner.
+        let place = geotag ? Task { await LocationService.shared.geotag() } : nil
         if !isBurst { pauseCamera() }
         // Keep only what's inside the brackets (plus a little breathing room), turned with the
         // photo: on a phone, whichever way it's held (`Viewfinder.region` maps what the screen
@@ -1228,11 +1243,10 @@ struct CatchView: View, Equatable {
                 record?.update { $0.crop = "brackets \(frame.integral) in \(size.width)×\(size.height) viewfinder" }
             }
         }
-        guard isBurst else { return await begin(with: data, fromCamera: true, record: record, full: wholeShot) }
+        guard isBurst else { return await begin(with: data, fromCamera: true, record: record, full: wholeShot, place: place) }
         // Rapid fire: into the stack, read in the background, and the camera carries on.
         let nearby = live.fresh() != nil ? live.nearby : []
-        router.burst.add(data, fromCamera: true, date: Date(), mode: mode, nearby: nearby,
-                         geotag: geotag ? Task { await LocationService.shared.geotag() } : nil,
+        router.burst.add(data, fromCamera: true, date: Date(), mode: mode, nearby: nearby, geotag: place,
                          full: wholeShot, record: record, manual: manualMap())
     }
 
@@ -1308,16 +1322,14 @@ struct CatchView: View, Equatable {
     /// for the sticker before the reveal starts.
     private func revealLocked(_ photo: Data, _ shot: LockedShot) async {
         let p = await prepareLocked(photo, shot)
-        let preview = await CatchReader.preview(p.data)
-        withAnimation(.easeOut(duration: 0.2)) { frozen = preview }
+        let preview = freeze(p.data)
         var d = await CatchReader.read(p.data, fromCamera: true, date: shot.date, record: p.record, nearby: p.nearby, mode: .auto,
                                        manual: manualMap())
-        d.preview = preview
+        d.preview = await preview.value
         d.date = shot.date
         d.geotag = p.geotag
         d.full = p.full
-        let book = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
-        d.book = BookBefore(stats: book.stats, streak: Streak.days(book.map(\.date) + [d.date]))
+        d.book = await .now(for: d.date)
         router.draft = d
     }
 
@@ -1368,18 +1380,18 @@ struct CatchView: View, Equatable {
     }
 
     private func begin(with data: Data, fromCamera: Bool, record: DebugRecord? = nil,
-                       presentAfter: ContinuousClock.Instant? = nil, full: FullShot? = nil) async {
+                       presentAfter: ContinuousClock.Instant? = nil, full: FullShot? = nil,
+                       place: Task<Geotag?, Never>? = nil) async {
         if !fromCamera { pauseCamera() }
-        let preview = await CatchReader.preview(data)
-        withAnimation(.easeOut(duration: 0.2)) { frozen = preview }
+        let preview = freeze(data)
         let record = record ?? DebugRecord.begin(source: fromCamera ? "camera" : "import", mode: mode)
         // An imported photo could be from anywhere, any day: only fresh shots use the feed.
         let nearby = fromCamera && self.live.fresh() != nil ? self.live.nearby : []
         var d = await CatchReader.read(data, fromCamera: fromCamera, record: record, nearby: nearby, mode: mode, manual: manualMap())
-        d.preview = preview
+        d.preview = await preview.value
         d.full = full
         if fromCamera {
-            if geotag { d.geotag = Task { await LocationService.shared.geotag() } }
+            d.geotag = place
         } else {
             let meta = PhotoStore.metadata(data)
             if let date = meta.date { d.date = date }
@@ -1387,10 +1399,18 @@ struct CatchView: View, Equatable {
                 d.geotag = Task { await LocationService.shared.geotag(CLLocation(latitude: lat, longitude: lon)) }
             }
         }
-        let book = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
-        d.book = BookBefore(stats: book.stats, streak: Streak.days(book.map(\.date) + [d.date]))
+        d.book = await .now(for: d.date)
         if let presentAfter { try? await Task.sleep(until: presentAfter) }
         router.draft = d
+    }
+
+    /// The shot, held on screen while it's read. Made beside the reading, not before it.
+    private func freeze(_ data: Data) -> Task<UIImage?, Never> {
+        Task {
+            let preview = await CatchReader.preview(data)
+            withAnimation(.easeOut(duration: 0.2)) { frozen = preview }
+            return preview
+        }
     }
 
     /// The same catch, read again from a crop of its photo (#94): where and when it was caught,

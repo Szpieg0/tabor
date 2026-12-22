@@ -1,3 +1,4 @@
+import Combine
 import CoreLocation
 import MapKit
 import SwiftData
@@ -75,6 +76,18 @@ private struct FeedTap: View {
         Color.clear
             .onChange(of: service.snapshot?.fetched) { refreshed() }
             .onChange(of: service.status) { into.takeStatus(service) }
+    }
+}
+
+/// The dot by LIVE: blinks as new positions reach the map. Its own view, so a refresh doesn't
+/// redraw the bar around it.
+private struct StatusDot: View {
+    let feed: HuntFeed
+    let color: Color
+
+    var body: some View {
+        LiveDot(color: UIColor(color), glows: feed.status == .live, beat: feed.snapshot?.fetched)
+            .frame(width: 6, height: 6)
     }
 }
 
@@ -642,16 +655,6 @@ struct HuntView: View, Equatable {
             yourStop: now.flatMap(yourStop),
             satellite: satellite,
             turn: turn,
-            onCameraContinuous: { if turn.active { turn.update($0) } },
-            onCameraEnd: { ctx in
-                // MapKit can finish a move after the tab switch. The equatable map
-                // keeps its callback, so check live visibility before touching the view.
-                guard turn.active else {
-                    turn.pending = ctx
-                    return
-                }
-                if settleCamera(ctx) { recompute(animated: false) }
-            },
             onSelectedIdChanged: { id in
                 if id != nil { facing = false }
                 guard let id else {
@@ -675,6 +678,14 @@ struct HuntView: View, Equatable {
             }
         )
         .equatable()
+        .onReceive(turn.ended) { ctx in
+            // MapKit can finish a move after the tab switch.
+            guard turn.active else {
+                turn.pending = ctx
+                return
+            }
+            if settleCamera(ctx) { recompute(animated: false) }
+        }
     }
 
     private func settleCamera(_ ctx: MapCameraUpdateContext) -> Bool {
@@ -981,11 +992,7 @@ struct HuntView: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityLabel("Search for a fleet number or a line")
             HStack(spacing: 6) {
-                let isLive = live.status == .live
-                // Breathes while the feed is live, like the camera's hint dot. Only on
-                // screen: it went on breathing behind the other tabs.
-                LiveDot(color: UIColor(statusColor), glows: isLive, breathing: isLive && onScreen)
-                    .frame(width: 6, height: 6)
+                StatusDot(feed: live, color: statusColor)
                 Mono(statusText, size: 10.5, weight: 600, spacing: 0.1, color: .white.opacity(0.85))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -1928,8 +1935,8 @@ struct HuntView: View, Equatable {
                     bookRead = true
                     bookKey = currentBookKey
                 } else {
-                    let fetched = (try? context.fetch(FetchDescriptor<Sighting>())) ?? []
-                    recordsToCount = fetched.map(\.record)
+                    recordsToCount = bookState.ready ? bookState.rows.map(\.record)
+                        : ((try? context.fetch(FetchDescriptor<Sighting>())) ?? []).map(\.record)
                 }
             }
 
@@ -2281,8 +2288,6 @@ private struct HuntMapView: View, Equatable {
     let yourStop: RouteStop?
     let satellite: Bool
     let turn: MapTurn
-    let onCameraContinuous: (MapCamera) -> Void
-    let onCameraEnd: (MapCameraUpdateContext) -> Void
     let onSelectedIdChanged: (String?) -> Void
 
     var body: some View {
@@ -2365,8 +2370,12 @@ private struct HuntMapView: View, Equatable {
                   : .standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false))
         .mapControls {}
         .environment(\.colorScheme, .dark)
-        .onMapCameraChange(frequency: .continuous) { ctx in onCameraContinuous(ctx.camera) }
-        .onMapCameraChange(frequency: .onEnd) { ctx in onCameraEnd(ctx) }
+        // MapKit keeps the camera handlers with old annotations. Capture only the
+        // live camera state here, or every pan holds on to another set of pins and trails.
+        .onMapCameraChange(frequency: .continuous) { [turn] ctx in
+            if turn.active { turn.update(ctx.camera) }
+        }
+        .onMapCameraChange(frequency: .onEnd) { [turn] ctx in turn.ended.send(ctx) }
         .onChange(of: selectedId) { _, id in onSelectedIdChanged(id) }
     }
 
@@ -2492,6 +2501,7 @@ private struct WantedPinView: View {
 
 @Observable
 private final class MapTurn {
+    let ended = PassthroughSubject<MapCameraUpdateContext, Never>()
     @ObservationIgnored var active = false
     @ObservationIgnored var pending: MapCameraUpdateContext?
     /// The zoom `HuntView.fine` was last decided at (`Wanted.cell`).
@@ -2574,20 +2584,28 @@ private struct YouDot: View {
 /// Vehicles too close to tell apart at this zoom: their count, in the rarest one's colour,
 /// filled if any of them is a model new to you.
 private struct GroupBubble: View {
-    let group: PinGroup
+    // Keep only what the bubble draws. The tap looks up the current group by id.
+    let count: Int
+    let filled: Bool
+    let accent: Color
+    let ink: Color
+
+    init(group: PinGroup) {
+        count = group.pins.count
+        filled = group.hasNewModel
+        accent = group.lead.accent
+        ink = filled ? (group.lead.wrap != nil ? Palette.foilDeep : group.lead.model.tier.onMapColor) : accent
+    }
 
     var body: some View {
-        let filled = group.hasNewModel
-        let accent = group.lead.accent
-        let ink = filled ? (group.lead.wrap != nil ? Palette.foilDeep : group.lead.model.tier.onMapColor) : accent
-        let size = min(38, 22 + sqrt(CGFloat(group.pins.count)) * 2.5)
-        Text("\(group.pins.count)")
-            .font(TaborFont.mono(group.pins.count > 99 ? 11 : 12.5, 700))
+        let size = min(38, 22 + sqrt(CGFloat(count)) * 2.5)
+        Text("\(count)")
+            .font(TaborFont.mono(count > 99 ? 11 : 12.5, 700))
             .foregroundStyle(ink)
             .frame(width: size, height: size)
             .background(filled ? accent : Palette.bg.opacity(0.88), in: Circle())
             .overlay(Circle().strokeBorder(filled ? Palette.bg.opacity(0.6) : accent, lineWidth: 1.5))
-            .accessibilityLabel("\(group.pins.count) vehicles here, zoom in")
+            .accessibilityLabel("\(count) vehicles here, zoom in")
             .accessibilityAddTraits(.isButton)
     }
 }
