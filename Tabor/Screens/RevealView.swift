@@ -42,9 +42,14 @@ struct RevealView: View {
     /// Stuck in, though still on its way down: a second tap in that moment (easy on a burst's
     /// one-tap button) used to save the catch twice and deal the next card away unseen.
     @State private var stuck = false
+    /// It couldn't be written (a full phone): the catch is still here, to try again.
+    @State private var saveFailed = false
     @State private var tilt: CGSize = .zero
     @State private var nudge = false
     @State private var revealRun = 0
+    /// Goes up when another photo takes over the reveal (a burst's other shot, a crop), so what
+    /// was still being worked out about the last one can tell it's late.
+    @State private var photoRun = 0
     @State private var pickingPartner = false
     /// Every number read in the photo, once the read is done; feeds the partner suggestions.
     @State private var photoNumbers: [Int] = []
@@ -104,8 +109,10 @@ struct RevealView: View {
         let isNewVehicle = existing == nil
         // Counted as the model page does: today's fleet, so retired catches go apart. A
         // vehicle on its last runs, already off the city's list, is counted among those.
-        let countsHere = number.map { n in model?.counts(n) ?? true } ?? true
-        let counted = model.map { m in stats.owned(modelId: m.id).filter { m.counts($0.number) == countsHere }.count } ?? 0
+        let countsHere = number.map { n in !(model?.countsApart(n) ?? false) } ?? true
+        let counted = model.map { m in
+            stats.owned(modelId: m.id).filter { countsHere ? m.counts($0.number) : m.countsApart($0.number) }.count
+        } ?? 0
         let modelAll = model.map { stats.ownedCount(modelId: $0.id) } ?? 0
         // A coupled tram's other car goes in the book too, so the counts include it.
         let partner = secondCar(model: model, number: number)
@@ -173,7 +180,8 @@ struct RevealView: View {
             if ready, let model, let number {
                 HStack(spacing: 12) {
                     let total = countsHere ? model.progressFleet : model.retired.count
-                    let have = modelOwned + added
+                    // A number put on the model by hand isn't one of its fleet.
+                    let have = modelOwned + (model.has(number) ? added : 0)
                     ProgressBar(fraction: Double(have) / Double(max(total, 1)), color: tier.bar, height: 5)
                     if countsHere {
                         OwnedCount(owned: have, fleet: total, size: 15)
@@ -269,13 +277,13 @@ struct RevealView: View {
             if ready, let step {
                 // Rapid fire: the same hold-to-stick slider as a single catch, with the burst's words.
                 HoldToStickButton(title: step.index + 1 == step.count ? "Stick it in and finish" : "Stick it in, next one",
-                                  landed: landed, stuck: stuck, sticking: sticking,
+                                  ready: landed && !rereading, stuck: stuck, sticking: sticking,
                                   holdDuration: holdDuration, holding: $holding,
                                   onShortCancel: nudgeCard) {
                     Task { await stick() }
                 }
             } else if ready {
-                HoldToStickButton(landed: landed, stuck: stuck, sticking: sticking,
+                HoldToStickButton(ready: landed && !rereading, stuck: stuck, sticking: sticking,
                                   holdDuration: holdDuration, holding: $holding,
                                   onShortCancel: nudgeCard) {
                     Task { await stick() }
@@ -304,7 +312,10 @@ struct RevealView: View {
                     .transition(.opacity)
                 }
             }
+            .opacity(rereading ? 0.4 : 1)
         }
+        // The crop being read would write over whatever's fixed here meanwhile.
+        .disabled(rereading || stuck)
         .padding(.horizontal, 26)
         .padding(.bottom, 20)
         .opacity(sticking ? 0 : 1)
@@ -335,7 +346,7 @@ struct RevealView: View {
                             .opacity(rereading ? 0.4 : 1)
                     }
                     .buttonStyle(StickerPressStyle())
-                    .disabled(rereading || sticking || switchingShot)
+                    .disabled(rereading || stuck || sticking || switchingShot)
                     Spacer()
                     if let step {
                         Mono("\(step.index + 1) / \(step.count)" as String, size: 12, weight: 600, color: Palette.sub)
@@ -344,7 +355,12 @@ struct RevealView: View {
                     Button {
                         draft.geotag?.cancel()
                         draft.debug?.log(step == nil ? "retake" : "skip", number: draft.number, modelId: draft.modelId)
-                        if let step { step.done(nil) } else { dismiss() }
+                        if let step {
+                            step.done(nil)
+                        } else {
+                            draft.file?.discard()
+                            dismiss()
+                        }
                     } label: {
                         Text(step != nil ? String(localized: "SKIP").sentenceCased
                              : draft.fromCamera ? String(localized: "RETAKE").sentenceCased
@@ -426,6 +442,11 @@ struct RevealView: View {
                 }
             }
         }
+        .alert("Couldn't save it to your book", isPresented: $saveFailed) {
+            Button("OK") {}
+        } message: {
+            Text("Your phone may be out of storage. Free some up, then stick it in again.")
+        }
         .sheet(isPresented: $editing) {
             CorrectionSheet(draft: $draft)
         }
@@ -485,12 +506,17 @@ struct RevealView: View {
 
     /// Every number in the photo sharpens the suggestions.
     private func loadReads() async {
+        let run = photoRun
         if let read = draft.photoNumbers {
-            photoNumbers = await read.value
+            let numbers = await read.value
+            guard run == photoRun else { return }
+            photoNumbers = numbers
             refreshPartner()
         }
         if let read = draft.photoRead {
-            photoReport = await read.value
+            let report = await read.value
+            guard run == photoRun else { return }
+            photoReport = report
             refreshAlso()
         }
     }
@@ -524,6 +550,7 @@ struct RevealView: View {
         draft.debug?.log("crop", note: "\(source == nil ? "frame " : "")\(DebugRecord.describe(region))")
         let fresh = await reread(draft, cropped)
         let before = editKey
+        photoRun += 1
         cut = nil
         stickerImage = nil
         stickerPNG = nil
@@ -666,12 +693,15 @@ struct RevealView: View {
             draft.wrap = nil
             return
         }
+        let run = photoRun, vehicle = editKey
         let report = await draft.photoRead?.value
         let texts = ((report?.full ?? []) + (report?.tiles ?? [])).map(\.text)
         let photo = draft.photo
         let colours = await Task.detached(priority: .userInitiated) {
             WrapColours.shares(sticker: sticker, photo: photo)
         }.value
+        // Another number or photo by now: it's checked on its own, and this one's wrap isn't its.
+        guard run == photoRun, vehicle == editKey else { return }
         let line = draft.line?.trimmingCharacters(in: .whitespaces).nonEmpty
         let findings = candidates.map { WrapFinding(wrap: $0, verdict: WrapCheck.verdict(wrap: $0, colours: colours, texts: texts, line: line)) }
         // Dressed beats unsure beats plain.
@@ -798,7 +828,7 @@ struct RevealView: View {
                                                catalog: catalog, nearby: draft.nearby, manual: manual.map)
         let offered = Set(draft.alsoInShot.map(\.number))
         draft.alsoAdded.removeAll { !offered.contains($0) }
-        let caught = number
+        let caught = number, run = photoRun
         for v in draft.alsoInShot where alsoStickers[v.number] == nil && !misreads.contains(v.number) {
             guard let task = draft.sticker else { continue }
             let avoid = cut?.label, box = v.box, n = v.number
@@ -824,8 +854,8 @@ struct RevealView: View {
                         return .none("\(other)")
                     }
                 }.value
-                // The number was fixed meanwhile: this was judged against the old one.
-                guard draft.number == caught else { return }
+                // The number was fixed meanwhile, or the photo changed: this was judged against the old one.
+                guard draft.number == caught, run == photoRun else { return }
                 let note: String
                 switch outcome {
                 case .sticker(let png, let thumb, let desc):
@@ -898,11 +928,13 @@ struct RevealView: View {
     private func recut() {
         guard let current = cut, !recutting else { return }
         recutting = true
+        let run = photoRun
         Haptics.shared.tick()
         Task {
             let next = await Task.detached(priority: .userInitiated) { current.next() }.value
             let image = await Self.decoded(next?.png)
             recutting = false
+            guard run == photoRun else { return }
             guard let next else { return Haptics.shared.nope() }
             recuts += 1
             let n = recuts
@@ -912,6 +944,8 @@ struct RevealView: View {
                 stickerPNG = next.png
                 stickerImage = image
             }
+            // Rapid fire's summary shows the draft's own.
+            draft.sticker = Task { next }
             prepareCopies()
         }
     }
@@ -1059,8 +1093,10 @@ struct RevealView: View {
             draft.wrap = other.wrap
         }
         skipEdit = editKey != before
+        photoRun += 1
         draft.photo = other.photo
         draft.full = other.full
+        draft.file = other.file
         draft.preview = other.preview
         draft.sticker = other.sticker
         draft.photoNumbers = other.photoNumbers
@@ -1225,6 +1261,7 @@ struct RevealView: View {
             // Nothing read: the screen offers typing it or cropping to it, side by side (#94).
             guard draft.number != nil else { return }
             try? await Task.sleep(for: .milliseconds(350))
+            guard run == revealRun, !cropping else { return }
             editing = true
             return
         }
@@ -1254,6 +1291,7 @@ struct RevealView: View {
         if wrapped { foilBurst += 1 }
         prepareCopies()
         try? await Task.sleep(for: .seconds(0.9))
+        guard run == revealRun else { return }
         withAnimation(.easeOut(duration: 0.8)) { charge = 0.35 }
     }
 
@@ -1315,7 +1353,12 @@ struct RevealView: View {
         withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { sticking = true }
         // By 380 ms the sticker is out of sight, though the spring runs on a little.
         try? await Task.sleep(for: .milliseconds(380))
-        await save(model: model, number: number)
+        guard await save(model: model, number: number) else {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { sticking = false }
+            stuck = false
+            saveFailed = true
+            return Haptics.shared.nope()
+        }
 
         let owned = ownedBefore.union(cars)
         // As the badges count: what's in service, plus the retired ones you have.
@@ -1326,6 +1369,7 @@ struct RevealView: View {
         if let step {
             step.done(draft)
         } else {
+            draft.file?.discard()
             router.draft = nil
             router.openModel(model.id, landing: number)
             dismiss()
@@ -1336,7 +1380,8 @@ struct RevealView: View {
         }
     }
 
-    private func save(model: VehicleModel, number: Int) async {
+    /// False when it couldn't be written, with nothing of it left in the book or on disk.
+    private func save(model: VehicleModel, number: Int) async -> Bool {
         HangLog.mark("save")
         // Snapshot the finished cuts after the flight. Each sighting owns its files.
         let partner = secondCar(model: model, number: number)
@@ -1358,6 +1403,12 @@ struct RevealView: View {
             // Lists only show the photo of a vehicle without a cut-out.
             stickerCopies.map { sticker in (photo: photoCopy.save(small: sticker == nil), sticker: sticker?.save()) }
         }.value
+        func failed(_ why: String) -> Bool {
+            files.flatMap { [$0.photo, $0.sticker] }.compactMap { $0 }.forEach(PhotoStore.delete)
+            draft.debug?.log("save-failed", number: number, modelId: model.id, note: why)
+            return false
+        }
+        guard files.allSatisfy({ $0.photo != nil }) else { return failed("photo") }
         HangLog.mark("save records")
         // Straight into the cache, so the book never opens them on the main thread.
         func seed(_ i: Int) {
@@ -1414,7 +1465,12 @@ struct RevealView: View {
         // The place was being worked out from the shutter on, so it's usually in by now: it
         // goes into the first save rather than making one of its own.
         if placeKnown { _ = place(cars, at: placed) }
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            return failed("\(error)")
+        }
         // A moment worth asking for a tip on; the sheet waits until the reveal has gone.
         let catches = (try? context.fetchCount(FetchDescriptor<Sighting>(predicate: #Predicate { $0.pairedWith == nil }))) ?? 0
         let added = cars.filter { $0.pairedWith == nil }.count
@@ -1459,16 +1515,19 @@ struct RevealView: View {
                 try? context.save()
             }
         }
+        return true
     }
 
     /// Puts the catch's cars where it was made; false when there's no place to give them.
     private func place(_ cars: [Sighting], at tag: Geotag?) -> Bool {
-        let place = tag.map { "\($0.coordinate.latitude), \($0.coordinate.longitude) · \($0.street ?? "?"), \($0.district ?? "?")" }
+        let place = tag.map { t in
+            "\(t.coordinate.map { "\($0.latitude), \($0.longitude)" } ?? "approximate") · \(t.street ?? "?"), \(t.district ?? "?")"
+        }
         draft.debug?.update { $0.geotag = place ?? "no location" }
         guard let tag else { return false }
         for car in cars where !car.isDeleted && car.modelContext != nil {
-            car.latitude = tag.coordinate.latitude
-            car.longitude = tag.coordinate.longitude
+            car.latitude = tag.coordinate?.latitude
+            car.longitude = tag.coordinate?.longitude
             car.street = tag.street
             car.district = tag.district
         }
@@ -1552,7 +1611,8 @@ private struct BookCopy: Sendable {
 /// Isolated from `RevealView.body` so 60 Hz hold progress updates don't re-run the whole reveal.
 private struct HoldToStickButton: View {
     var title: LocalizedStringKey = "Hold to stick it in the book"
-    let landed: Bool
+    /// The sticker has landed, and no crop is being read.
+    let ready: Bool
     let stuck: Bool
     let sticking: Bool
     let holdDuration: Double
@@ -1583,8 +1643,14 @@ private struct HoldToStickButton: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .scaleEffect(holding ? 0.97 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.6), value: holding)
-        .opacity(landed ? 1 : 0.4)
-        .allowsHitTesting(landed)
+        .opacity(ready ? 1 : 0.4)
+        .allowsHitTesting(ready)
+        // It couldn't be saved: empty again, for another try.
+        .onChange(of: stuck) { _, now in
+            guard !now else { return }
+            completed = false
+            withAnimation(.easeOut(duration: 0.25)) { holdProgress = 0 }
+        }
         .onLongPressGesture(minimumDuration: holdDuration, maximumDistance: 40) {
             completed = true
             holdTask?.cancel()

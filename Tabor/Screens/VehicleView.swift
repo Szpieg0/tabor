@@ -15,6 +15,7 @@ struct VehicleView: View {
     @State private var canPickStyle = false
     @AppStorage("shareStyle") private var shareStyle: ShareCard.Style = .sticker
     @State private var editing: Sighting?
+    @State private var deleteFailed = false
     @Environment(SightingUndo.self) private var undo
     /// czynaczas.pl's note on this vehicle, when it has one.
     @State private var remark: VehicleRemark?
@@ -42,7 +43,7 @@ struct VehicleView: View {
     /// it, or, for a retired vehicle, all the model had.
     private func ownedOf(_ model: VehicleModel) -> (have: Int, of: Int) {
         let modelRows = sightings.filter { $0.modelId == model.id }
-        if model.counts(number) {
+        if !model.countsApart(number) {
             let have = Set(modelRows.filter { model.counts($0.number) }.map(\.number)).count
             return (have, model.progressFleet)
         }
@@ -54,9 +55,10 @@ struct VehicleView: View {
         let mine = sightings.filter { $0.number == number && $0.modelId == modelId }
         let first = mine.last
         let batch = model?.batch(containing: number)
-        let shown = mine.cover(number: number, modelId: modelId) ?? mine.first
+        // The one the picture is from, so the card's date, line and wrap go with it.
+        let shown = mine.pictured(number: number, modelId: modelId) ?? mine.first
         let shareSticker = mine.sticker(number: number, modelId: modelId)
-        let sharePhoto = mine.photo(number: number, modelId: modelId)
+        let sharePhoto = shown?.photoFile ?? mine.photo(number: number, modelId: modelId)
         let modelProgress = model.map(ownedOf)
         let shareOwned = modelProgress?.have ?? 0
         let sharePartner = shown.flatMap { s in
@@ -256,7 +258,7 @@ struct VehicleView: View {
             // With more than one picture to choose from, each row shows its own, and the one the
             // book uses is tagged; another can be picked by swiping right or holding the row.
             let pictured = mine.filter(\.hasPicture)
-            let inBook = mine.cover(number: number, modelId: modelId) ?? pictured.first
+            let inBook = mine.pictured(number: number, modelId: modelId)
             ForEach(Array(mine.enumerated()), id: \.element.id) { i, s in
                 let choosable = pictured.count > 1 && s.hasPicture
                 HStack(alignment: .top, spacing: 12) {
@@ -336,6 +338,7 @@ struct VehicleView: View {
             guard let model = Fleet.catalog.model(id: modelId) else { return }
             remark = await RemarkService.remark(kind: model.kind, number: number, model: model)
         }
+        .deleteFailedAlert($deleteFailed)
         .sheet(item: $editing) { s in
             EditSightingSheet(sighting: s) { moved in
                 // The sighting now belongs to another vehicle: follow it there.
@@ -468,8 +471,12 @@ struct VehicleView: View {
 
     /// No dialog: it goes at once, and the toast at the bottom can bring it back.
     private func delete(_ s: Sighting, wasLast: Bool) {
-        withAnimation { undo.delete(s, in: context, closingPage: wasLast) }
         Haptics.shared.nope()
+        do {
+            try withAnimation { try undo.delete(s, in: context, closingPage: wasLast) }
+        } catch {
+            return deleteFailed = true
+        }
         // Its only sighting: the vehicle has left the book, so its page goes too.
         if wasLast { dismiss() }
     }
@@ -496,7 +503,7 @@ struct VehicleView: View {
     /// Most recent line first, no repeats.
     private func orderedLines(_ list: [Sighting]) -> [String] {
         var seen = Set<String>()
-        return list.compactMap(\.line).filter { seen.insert($0).inserted }
+        return list.compactMap(\.record.lineName).filter { seen.insert($0).inserted }
     }
 
     static let dayMonth: DateFormatter = {
@@ -764,7 +771,8 @@ struct EditSightingSheet: View {
         let moved = number != sighting.number || modelId != sighting.modelId
         // Another vehicle doesn't wear this one's wrap.
         let wrap = moved ? nil : draft.wrap?.id
-        guard moved || line != sighting.line || wrap != sighting.wrap else { return }
+        // A wrong model saved for the number can be all there is to put right.
+        guard moved || line != sighting.line || wrap != sighting.wrap || draft.modelPickedByHand else { return }
         if moved { relink(to: number, modelId: modelId) }
         sighting.number = number
         sighting.modelId = modelId
@@ -803,6 +811,13 @@ private struct WrapForms: View {
     /// Shows that form's catch in the book.
     let pick: (Sighting) -> Void
 
+    /// The catch that shows the vehicle in `wrap` (nil: in its everyday paint), picked as the
+    /// book picks one: yours, else the newest with a sticker.
+    private func shown(in wrap: String?) -> Sighting? {
+        let worn = mine.filter { $0.wrap == wrap }
+        return worn.first.flatMap { worn.pictured(number: $0.number, modelId: $0.modelId) ?? $0 }
+    }
+
     private static let span: DateFormatter = {
         let f = DateFormatter()
         f.locale = .app
@@ -822,9 +837,9 @@ private struct WrapForms: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {
                     form(title: String(localized: "EVERYDAY"), symbol: kind == .bus ? "bus.fill" : "tram.fill",
-                         caught: mine.first { $0.wrap == nil }, wrap: nil)
+                         caught: shown(in: nil), wrap: nil)
                     ForEach(wraps.reversed()) { w in
-                        form(title: w.nameDisplay, symbol: w.symbol, caught: mine.first { $0.wrap == w.id }, wrap: w)
+                        form(title: w.nameDisplay, symbol: w.symbol, caught: shown(in: w.id), wrap: w)
                     }
                 }
                 .padding(.vertical, 4)

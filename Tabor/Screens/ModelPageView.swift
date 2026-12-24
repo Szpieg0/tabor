@@ -21,8 +21,10 @@ struct ModelPageView: View {
     @State private var sort: StickerSort = .number
     @AppStorage("huntTargets") private var huntTargets = HuntTargets()
     @AppStorage("huntFilter") private var huntFilter: HuntFilter = .uncaught
+    @AppStorage("starredModels") private var starred = StarredModels()
     /// The vehicle picked for deletion, waiting for confirmation.
     @State private var deleting: Int?
+    @State private var deleteFailed = false
     /// The sticker just stuck in, bouncing once it's scrolled into view.
     @State private var landed: Int?
     @Environment(\.modelContext) private var context
@@ -262,6 +264,7 @@ struct ModelPageView: View {
         } message: {
             Text("Its photos and sticker go too; the rest of your book stays. Shots saved to Photos stay. This can't be undone.")
         }
+        .deleteFailedAlert($deleteFailed)
     }
 
     /// Long-press a caught sticker to take it out of the book.
@@ -276,10 +279,13 @@ struct ModelPageView: View {
     }
 
     private func delete(_ number: Int, model: VehicleModel) {
-        sightings.filter { $0.number == number && $0.modelId == model.id }.forEach(context.deleteSighting)
-        try? context.save()
         deleting = nil
         Haptics.shared.nope()
+        do {
+            try context.remove(sightings.filter { $0.number == number && $0.modelId == model.id })
+        } catch {
+            deleteFailed = true
+        }
     }
 
     private static let softEdge: CGFloat = 16
@@ -467,8 +473,8 @@ struct ModelPageView: View {
         Button {
             Haptics.shared.tick()
             huntTargets = huntTargets.adding(model)
-            // MISSING hides a model you already have, so it would show nothing.
-            if haveSome, huntFilter == .newModels { huntFilter = .uncaught }
+            // MISSING hides a model you already have, and ★ one you haven't starred: they would show nothing.
+            if haveSome && huntFilter == .newModels || huntFilter == .starred && !starred.contains(model.id) { huntFilter = .uncaught }
             router.showOnHunt(model.id)
         } label: {
             HStack(spacing: 5) {

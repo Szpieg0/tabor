@@ -56,6 +56,8 @@ struct CatchDraft: Identifiable {
     /// A camera shot as the sensor took it, before the cut to the brackets: CROP moves the
     /// frame over it when the vehicle ended up outside them.
     var full: FullShot?
+    /// Every camera shot's file, until it's in the book: iOS may close the app before then.
+    var file: ShotFile?
 }
 
 /// What the reveal's check found about a wrap the caught vehicle may wear (`WrapCheck`).
@@ -127,6 +129,9 @@ struct CatchView: View, Equatable {
     /// On a phone: the header and brackets' area (screen coordinates), and the brackets in it
     /// as laid out before it's turned with the phone (`turn`). `bracketGlobal` comes from these.
     @State private var upperGlobal: CGRect = .zero
+    /// Which way iOS says the phone is held. It stays upright while the rotation lock is on, and
+    /// so do CATCH's pieces; the camera's own angle, which turns the photo, ignores the lock.
+    @State private var held = UIDeviceOrientation.portrait
     @State private var bracketUpright: CGRect = .zero
     /// The rapid toggle and modes' width, so SPOTTING beside them can shrink to fit.
     @State private var modesWidth: CGFloat = 0
@@ -261,6 +266,8 @@ struct CatchView: View, Equatable {
                 LaunchTiming.mark("catch")
                 CameraLog.note("CATCH on screen")
                 visible = true
+                UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+                followTurn()
                 Haptics.shared.warmUp()
                 // A share that came in during a reveal you left for BOOK waits for CATCH.
                 if pendingImport { takePending() }
@@ -281,6 +288,9 @@ struct CatchView: View, Equatable {
             rest.start()
         }
         .onDisappear { leaveCatch() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            if visible { followTurn() }
+        }
         .onChange(of: restBusy, initial: true) { _, busy in
             rest.busy = busy
             if !busy { rest.poke() }
@@ -396,7 +406,12 @@ struct CatchView: View, Equatable {
             let pickerGone = ContinuousClock.now + .milliseconds(600)
             Task {
                 for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self) { addImport(data) }
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        addImport(data)
+                    } else {
+                        Haptics.shared.nope()
+                        DebugRecord.begin(source: "import", mode: mode)?.update { $0.error = "couldn't load the picked photo" }
+                    }
                 }
                 try? await Task.sleep(until: pickerGone)
                 router.finishing = false
@@ -513,6 +528,7 @@ struct CatchView: View, Equatable {
         CameraLog.note("CATCH off screen")
         camera.freezePreview()
         visible = false
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
         watchdog?.cancel()
         rest.stop()
         camera.rest(false)
@@ -798,11 +814,18 @@ struct CatchView: View, Equatable {
     /// below turns where it is. Foldables keep their own layouts.
     private var turn: Double {
         guard !wide, !tall else { return 0 }
-        switch camera.held {
-        case 0: return 90
-        case 180: return -90
+        switch held {
+        // The phone's top to the left, then to the right.
+        case .landscapeLeft: return 90
+        case .landscapeRight: return -90
         default: return 0
         }
+    }
+
+    /// Lying flat says nothing about which way up it is: the last one stays.
+    private func followTurn() {
+        let now = UIDevice.current.orientation
+        if now.isPortrait || now.isLandscape, now != held { held = now }
     }
 
     private static let upright = "catchUpright"
@@ -1124,6 +1147,7 @@ struct CatchView: View, Equatable {
         .opacity(camera.hasTorch ? 1 : 0.35)
         .disabled(!camera.hasTorch)
         .accessibilityLabel("Torch")
+        .accessibilityValue(camera.torchOn ? "On" : "Off")
     }
 
     /// "0.5", "1", "2.4", "5".
@@ -1202,7 +1226,7 @@ struct CatchView: View, Equatable {
         Haptics.shared.shutter()
         withAnimation(.easeOut(duration: 0.06)) { flash = true }
         // The brackets as they were at the shutter: they slide about if the phone turns now.
-        let bracketsAtShutter = bracketGlobal, finderAtShutter = finderFrame
+        let bracketsAtShutter = bracketGlobal, finderAtShutter = finderFrame, turnAtShutter = turn
         let isBurst = rapid
         let photo = await camera.capture()
         withAnimation(.easeOut(duration: 0.35)) { flash = false }
@@ -1223,19 +1247,25 @@ struct CatchView: View, Equatable {
         // From the shutter on, not once the number's read: where you stood, and in sooner.
         let place = geotag ? Task { await LocationService.shared.geotag() } : nil
         if !isBurst { pauseCamera() }
+        var shot = LockedShot(date: Date(), angle: angle)
         // Keep only what's inside the brackets (plus a little breathing room), turned with the
         // photo: on a phone, whichever way it's held (`Viewfinder.region` maps what the screen
         // showed onto the photo for each angle). A foldable held any way but upright keeps the
-        // whole frame, as before: its brackets don't turn.
+        // whole frame, as before: its brackets don't turn. So does a phone on its side with the
+        // rotation lock on.
         var wholeShot: FullShot?
-        let cropsTurned = !wide && !tall && (angle == 0 || angle == 180 || angle == 270)
+        let cropsTurned = !wide && !tall && (angle == 270 || turnAtShutter != 0 && (angle == 0 || angle == 180))
         if angle == 90 || cropsTurned, bracketsAtShutter.width > 0, finderAtShutter.width > 0 {
-            let size = finderAtShutter.size
             let brackets = bracketsAtShutter.offsetBy(dx: -finderAtShutter.minX, dy: -finderAtShutter.minY)
-            let frame = brackets.insetBy(dx: -brackets.width * 0.04, dy: -brackets.height * 0.04)
+            shot.crop = brackets.insetBy(dx: -brackets.width * 0.04, dy: -brackets.height * 0.04)
+            shot.viewSize = finderAtShutter.size
+        }
+        let file = ShotFile(data, shot: shot)
+        if let place { Task { [weak file] in await place.value.map { file?.placed($0) } } }
+        if let frame = shot.crop, let size = shot.viewSize {
             let full = data
             if let (cropped, kept) = await Task.detached(priority: .userInitiated, operation: {
-                PhotoStore.crop(full, viewSize: size, frame: frame, angle: angle)
+                PhotoStore.crop(full, viewSize: size, frame: frame, angle: angle, file: file)
             }).value {
                 data = cropped
                 wholeShot = kept
@@ -1243,11 +1273,13 @@ struct CatchView: View, Equatable {
                 record?.update { $0.crop = "brackets \(frame.integral) in \(size.width)×\(size.height) viewfinder" }
             }
         }
-        guard isBurst else { return await begin(with: data, fromCamera: true, record: record, full: wholeShot, place: place) }
+        guard isBurst else {
+            return await begin(with: data, fromCamera: true, record: record, full: wholeShot, file: file, place: place)
+        }
         // Rapid fire: into the stack, read in the background, and the camera carries on.
         let nearby = live.fresh() != nil ? live.nearby : []
         router.burst.add(data, fromCamera: true, date: Date(), mode: mode, nearby: nearby, geotag: place,
-                         full: wholeShot, record: record, manual: manualMap())
+                         full: wholeShot, file: file, record: record, manual: manualMap())
     }
 
     /// A photo picked from the library in rapid fire: its own date and place, no feed.
@@ -1272,13 +1304,17 @@ struct CatchView: View, Equatable {
 
     /// Leave incoming files in place while another shot is being read or shown.
     private func takePending() {
-        guard router.tab == .catchTab else { return }
-        guard router.canCapture, !picking else {
+        guard router.tab == .catchTab, router.canCapture, !picking else {
             pendingImport = true
             return
         }
         pendingImport = false
-        if let data = ShareInbox.take() {
+        if !ShareInbox.isEmpty {
+            guard let data = ShareInbox.take() else {
+                Haptics.shared.nope()
+                DebugRecord.begin(source: "share", mode: mode)?.update { $0.error = "couldn't load the shared photo" }
+                return
+            }
             router.capturing = true
             Task {
                 defer { router.capturing = false }
@@ -1286,15 +1322,18 @@ struct CatchView: View, Equatable {
             }
             return
         }
-        let folders = router.lockedFolders.filter { !router.readingLockedFolders.contains($0) && LockedShot.hasShots(in: $0) }
+        // The app's own shots from before iOS closed it are kept as the Lock Screen camera's are.
+        let folders = ((router.shotsLeft ? [ShotFile.left] : []) + router.lockedFolders)
+            .filter { !router.readingLockedFolders.contains($0) && LockedShot.hasShots(in: $0) }
         guard !folders.isEmpty else { return }
         router.readingLockedFolders.formUnion(folders)
         router.finishing = true
         Task {
             defer { router.readingLockedFolders.subtract(folders) }
-            let shots = folders.flatMap { LockedShot.all(in: $0) }
+            // Off the main thread: full-size photos, as many as you shot.
+            let shots = await Task.detached(priority: .userInitiated) { folders.flatMap { ShotFile.all(in: $0) } }.value
             guard !shots.isEmpty else {
-                router.lockedFolders.removeAll { folders.contains($0) }
+                done(with: folders)
                 router.finishing = false
                 if visible, router.canCapture {
                     live.start("camera")
@@ -1304,49 +1343,60 @@ struct CatchView: View, Equatable {
             }
             pauseCamera()
             if shots.count == 1, let one = shots.first {
-                await revealLocked(one.photo, one.shot)
+                await revealLocked(one.photo, one.file)
                 router.finishing = false
             } else {
-                for (photo, shot) in shots { await addLocked(photo, shot) }
+                for (photo, file) in shots { await addLocked(photo, file) }
                 router.finishing = false
                 await finishBurst()
             }
             // Only retire the sessions we read, after the reveal is ready.
             guard router.hasReveal else { return }
-            router.lockedFolders.removeAll { folders.contains($0) }
-            for folder in folders { try? await LockedCameraCaptureManager.shared.invalidateSessionContent(at: folder) }
+            done(with: folders)
+            for folder in folders where folder != ShotFile.left {
+                try? await LockedCameraCaptureManager.shared.invalidateSessionContent(at: folder)
+            }
         }
+    }
+
+    private func done(with folders: [URL]) {
+        router.lockedFolders.removeAll { folders.contains($0) }
+        guard folders.contains(ShotFile.left) else { return }
+        router.shotsLeft = false
+        ShotFile.clearLeft()
     }
 
     /// A single locked shot, caught like one from CATCH (#114): no card deck, and no waiting
     /// for the sticker before the reveal starts.
-    private func revealLocked(_ photo: Data, _ shot: LockedShot) async {
-        let p = await prepareLocked(photo, shot)
+    private func revealLocked(_ photo: Data, _ file: ShotFile) async {
+        let p = await prepareLocked(photo, file)
         let preview = freeze(p.data)
-        var d = await CatchReader.read(p.data, fromCamera: true, date: shot.date, record: p.record, nearby: p.nearby, mode: .auto,
+        var d = await CatchReader.read(p.data, fromCamera: true, date: file.shot.date, record: p.record, nearby: p.nearby, mode: .auto,
                                        manual: manualMap())
         d.preview = await preview.value
-        d.date = shot.date
+        d.date = file.shot.date
         d.geotag = p.geotag
         d.full = p.full
+        d.file = file
         d.book = await .now(for: d.date)
         router.draft = d
     }
 
-    private func addLocked(_ photo: Data, _ shot: LockedShot) async {
-        let p = await prepareLocked(photo, shot)
-        router.burst.add(p.data, fromCamera: true, date: shot.date, mode: .auto, nearby: p.nearby, geotag: p.geotag, full: p.full,
-                         record: p.record, manual: manualMap())
+    private func addLocked(_ photo: Data, _ file: ShotFile) async {
+        let p = await prepareLocked(photo, file)
+        router.burst.add(p.data, fromCamera: true, date: file.shot.date, mode: .auto, nearby: p.nearby, geotag: p.geotag, full: p.full,
+                         file: file, record: p.record, manual: manualMap())
     }
 
     /// A locked shot's crop, debug record, the vehicles around and where it was taken.
-    private func prepareLocked(_ photo: Data, _ shot: LockedShot) async
+    private func prepareLocked(_ photo: Data, _ file: ShotFile) async
         -> (data: Data, record: DebugRecord?, nearby: [NearbyVehicle], geotag: Task<Geotag?, Never>?, full: FullShot?) {
         var data = photo
-        let record = DebugRecord.begin(source: "locked", mode: .auto)
+        let shot = file.shot
+        let record = DebugRecord.begin(source: shot.returns == nil ? "locked" : "left", mode: .auto)
         var full: FullShot?
         if let crop = shot.crop, let size = shot.viewSize, let (cropped, kept) = await Task.detached(priority: .userInitiated, operation: {
-            PhotoStore.crop(photo, viewSize: size, frame: crop)
+            PhotoStore.crop(photo, viewSize: size, frame: crop, angle: shot.angle ?? 90, file: file)
         }).value {
             data = cropped
             full = kept
@@ -1359,8 +1409,16 @@ struct CatchView: View, Equatable {
         let nearby = age < 180 && live.fresh() != nil ? live.nearby : []
         let tag: Task<Geotag?, Never>? = if !geotag {
             nil
+        } else if shot.street != nil || shot.district != nil {
+            // One of the app's own, its place worked out before iOS closed it.
+            Task {
+                Geotag(coordinate: shot.latitude.flatMap { lat in shot.longitude.map { .init(latitude: lat, longitude: $0) } },
+                       street: shot.street, district: shot.district)
+            }
         } else if let lat = shot.latitude, let lon = shot.longitude {
-            Task { await LocationService.shared.geotag(CLLocation(latitude: lat, longitude: lon)) }
+            Task {
+                await LocationService.shared.geotag(CLLocation(latitude: lat, longitude: lon), approximate: shot.approximate == true)
+            }
         } else if age < 600 {
             Task { await LocationService.shared.geotag() }
         } else { nil }
@@ -1380,7 +1438,7 @@ struct CatchView: View, Equatable {
     }
 
     private func begin(with data: Data, fromCamera: Bool, record: DebugRecord? = nil,
-                       presentAfter: ContinuousClock.Instant? = nil, full: FullShot? = nil,
+                       presentAfter: ContinuousClock.Instant? = nil, full: FullShot? = nil, file: ShotFile? = nil,
                        place: Task<Geotag?, Never>? = nil) async {
         if !fromCamera { pauseCamera() }
         let preview = freeze(data)
@@ -1390,6 +1448,7 @@ struct CatchView: View, Equatable {
         var d = await CatchReader.read(data, fromCamera: fromCamera, record: record, nearby: nearby, mode: mode, manual: manualMap())
         d.preview = await preview.value
         d.full = full
+        d.file = file
         if fromCamera {
             d.geotag = place
         } else {
@@ -1422,6 +1481,7 @@ struct CatchView: View, Equatable {
         d.date = old.date
         d.geotag = old.geotag
         d.book = old.book
+        d.file = old.file
         return d
     }
 }

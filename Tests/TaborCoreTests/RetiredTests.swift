@@ -44,6 +44,16 @@ private func catch_(_ n: Int, _ id: String = "bus-going") -> SightingRecord {
     #expect(stats.ownedCount(modelId: m.id) == 2)
 }
 
+@Test func aNumberPutOnAModelByHandIsntPartOfItsFleet() {
+    let m = going()
+    #expect(!m.has(9999) && !m.counts(9999) && !m.countsApart(9999))
+    #expect(m.countsApart(9061) && !m.counts(9061) && m.counts(9065))
+    // Still in the book under the model, but not in "2 of 2", as in the fleet %.
+    let stats = CollectionStats(sightings: [catch_(9065), catch_(9999)])
+    #expect(stats.progress(model: m) == 1 && stats.ownedCount(modelId: m.id) == 2)
+    #expect(stats.fleetCaught(catalog: catalog([m])) == 1)
+}
+
 @Test func aModelThatHasAllLeftIsOffTheSetsButKeepsItsColour() {
     let m = going(retired: [9061, 9062, 9063, 9064, 9065, 9066])
     #expect(m.retiredOut && !m.regular && m.serviceStock)
@@ -80,6 +90,34 @@ private func catch_(_ n: Int, _ id: String = "bus-going") -> SightingRecord {
     let c = catalog([m])
     let complete = Achievements.evaluate([catch_(9065), catch_(9066)], catalog: c).first { $0.id == "model-complete" }!
     #expect(complete.earned)
+}
+
+@Test func badgesSkipWhatCanNoLongerBeFinished() {
+    func badge(_ id: String, _ caught: [SightingRecord], _ c: FleetCatalog) -> Achievement {
+        Achievements.evaluate(caught, catalog: c).first { $0.id == id }!
+    }
+    // Two of 2018's three, which have all gone, and one of 2019's two still running.
+    let c = catalog([going()])
+    let batch = badge("full-batch", [catch_(9061), catch_(9062), catch_(9065)], c)
+    #expect(batch.progress == 1 && batch.goal == 2 && batch.detail.contains("2019"))
+    // All three before they left: still a full batch.
+    #expect(badge("full-batch", [9061, 9062, 9063].map { catch_($0) }, c).earned)
+    // The same for a model that has all gone.
+    let gone = catalog([going(retired: Set(9061...9066))])
+    #expect(badge("model-complete", (9061...9065).map { catch_($0) }, gone).progress == 0)
+    #expect(badge("model-complete", (9061...9066).map { catch_($0) }, gone).earned)
+}
+
+@Test func anOperatorThatHasLeftDoesNotStandInForAnother() {
+    let gone = going(retired: Set(9061...9066))
+    func bus(_ id: String, _ op: String, _ n: Int) -> VehicleModel {
+        VehicleModel(id: id, name: id, make: "X", kind: .bus, operators: [op], fleet: 1, firstYear: 2020, lastYear: 2020,
+                     batches: [Batch(year: 2020, depotCode: "", depotName: op, operator: op, numbers: [n])])
+    }
+    let c = catalog([gone, bus("bus-a", "MZA", 1), bus("bus-b", "Mobilis", 2)])
+    let badge = Achievements.evaluate([catch_(9061), catch_(1, "bus-a")], catalog: c).first { $0.id == "all-operators" }!
+    #expect(badge.goal == 2 && badge.progress == 1 && !badge.earned)
+    #expect(badge.missing.map(\.label) == ["Mobilis"])
 }
 
 @Test func leavingBatchesRankWithTheLegendariesOnHunt() {

@@ -18,6 +18,7 @@ import sys
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 WORKER = "https://taborapi.thefilip.com"
 # How long since a workflow last succeeded before it counts as stuck. Trials run hourly in the
@@ -77,12 +78,13 @@ def tabor_live():
     for wf, d in (bots.get("dispatch") or {}).items():
         if d.get("status") != 204:
             hint = " — token GH_DISPATCH_TOKEN wygasł albo nie ma uprawnień" if d.get("status") in (401, 403, 404) else ""
-            problems.append(f"- **Worker** nie może uruchomić {wf}: HTTP {d.get('status')}{hint}")
+            why = f"HTTP {d['status']}{hint}" if d.get("status") else "GitHub nie odpowiedział"
+            problems.append(f"- **Worker** nie może uruchomić {wf}: {why}")
     if not bots.get("dispatch"):
         problems.append("- **Worker** jeszcze nic nie uruchomił (brak tokenu GH_DISPATCH_TOKEN?)")
     seen = bots.get("seenAt")
-    # Wall-clock Warsaw time; three hours is plenty either way.
-    if not seen or now.replace(tzinfo=None) - datetime.fromisoformat(seen) > timedelta(hours=4):
+    # Wall-clock Warsaw time.
+    if not seen or datetime.now(ZoneInfo("Europe/Warsaw")).replace(tzinfo=None) - datetime.fromisoformat(seen) > timedelta(hours=4):
         problems.append(f"- **Worker** nie zapisuje, kto jeździ (ostatnio: {seen or 'nigdy'})")
     try:
         built = worker("/v1/routes")["built"]
@@ -103,7 +105,7 @@ def main():
     if not problems:
         print("all bots fine")
         return
-    text = "\n".join(problems) + "\n\n<sub>[Nie wiesz, co to?](https://thefilip.com/tabor/boty#boty)</sub>\n"
+    text = "\n".join(problems) + "\n\n<sub>[Nie wiesz, co to?](https://zlaptabor.app/boty#boty)</sub>\n"
     print(text)
     Path(sys.argv[1]).write_text(text)
 

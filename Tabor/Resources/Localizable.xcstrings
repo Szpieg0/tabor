@@ -1903,6 +1903,58 @@
         }
       }
     },
+    "%lld pictures in the backup were damaged and got left out.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld picture in the backup was damaged and got left out."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld pictures in the backup were damaged and got left out."
+                }
+              }
+            }
+          }
+        },
+        "pl": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld zdjęcia w kopii były uszkodzone i zostały pominięte."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld zdjęć w kopii było uszkodzonych i zostało pominiętych."
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld zdjęcie w kopii było uszkodzone i zostało pominięte."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld zdjęcia w kopii było uszkodzone i zostało pominięte."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Air-conditioned": {
       "localizations": {
         "pl": {
@@ -8642,6 +8694,24 @@
     },
     "%lld CATCHES · 1 DAY": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld CATCH · 1 DAY"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld CATCHES · 1 DAY"
+                }
+              }
+            }
+          }
+        },
         "pl": {
           "stringUnit": {
             "state": "translated",
@@ -9358,8 +9428,30 @@
       "localizations": {
         "en": {
           "stringUnit": {
-            "state": "new",
-            "value": "SINCE %1$@ · %2$lld DAYS OUT"
+            "state": "translated",
+            "value": "SINCE %1$@ · %#@days@"
+          },
+          "substitutions": {
+            "days": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg DAY OUT"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg DAYS OUT"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "pl": {
@@ -10015,6 +10107,16 @@
         }
       }
     },
+    "I got PLATINUM in the %@ badge!": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mam PLATYNĘ w odznace „%@”!"
+          }
+        }
+      }
+    },
     "I got the %@ badge!": {
       "localizations": {
         "pl": {
@@ -10224,12 +10326,32 @@
         }
       }
     },
-    "Something broken, or a bus it got wrong? Open an issue on GitHub, or write to me:": {
+    "Something broken, a bus it got wrong, or an idea? Open an issue on GitHub, or write to me:": {
       "localizations": {
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Coś nie działa albo autobus rozpoznany źle? Zgłoś to na GitHubie albo napisz do mnie:"
+            "value": "Coś nie działa, autobus rozpoznany źle albo masz pomysł? Zgłoś to na GitHubie albo napisz do mnie:"
+          }
+        }
+      }
+    },
+    "Vehicle missing, or its model wrong?": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brakuje pojazdu albo model się nie zgadza?"
+          }
+        }
+      }
+    },
+    "Report it on GitHub and I'll check.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zgłoś to na GitHubie, sprawdzę."
           }
         }
       }
@@ -10250,6 +10372,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kod TABORU jest publiczny, na [GitHubie](https://github.com/TheFilipcom4607/tabor)."
+          }
+        }
+      }
+    },
+    "TABOR has a [website](https://zlaptabor.app/en), and a [blog](https://zlaptabor.app/blog) in Polish.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TABOR ma też [stronę](https://zlaptabor.app) i [blog](https://zlaptabor.app/blog) o warszawskich autobusach i tramwajach."
           }
         }
       }
@@ -12100,6 +12232,24 @@
     },
     "%lld BUSES": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld BUS"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld BUSES"
+                }
+              }
+            }
+          }
+        },
         "pl": {
           "stringUnit": {
             "state": "translated",
@@ -12110,6 +12260,24 @@
     },
     "%lld TRAMS": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld TRAM"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld TRAMS"
+                }
+              }
+            }
+          }
+        },
         "pl": {
           "stringUnit": {
             "state": "translated",
@@ -12323,7 +12491,7 @@
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Też chcesz coś dodać do TABOR-u? Kod jest na [GitHubie](https://github.com/TheFilipcom4607/tabor)."
+            "value": "Też chcesz coś dodać do TABORU? Kod jest na [GitHubie](https://github.com/TheFilipcom4607/tabor)."
           }
         }
       }
@@ -12374,6 +12542,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "1058 · SOLARIS URBINO 10"
+          }
+        }
+      }
+    },
+    "Previous month": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poprzedni miesiąc"
+          }
+        }
+      }
+    },
+    "Next month": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Następny miesiąc"
+          }
+        }
+      }
+    },
+    "Couldn't save it to your book": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie udało się zapisać w albumie"
+          }
+        }
+      }
+    },
+    "Your phone may be out of storage. Free some up, then stick it in again.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "W telefonie może brakować miejsca. Zwolnij trochę i wklej jeszcze raz."
+          }
+        }
+      }
+    },
+    "Couldn't open your book": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie udało się otworzyć albumu"
+          }
+        }
+      }
+    },
+    "Nothing has been deleted. Your phone may be out of storage: free some up, then close TABOR completely and open it again.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nic nie zostało usunięte. W telefonie może brakować miejsca: zwolnij trochę, a potem całkiem zamknij TABOR i otwórz go jeszcze raz."
+          }
+        }
+      }
+    },
+    "Don't delete TABOR, or your book goes with it. If this keeps coming back, write to me:": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie usuwaj TABORU, bo razem z nim zniknie album. Jeśli to się powtarza, napisz do mnie:"
+          }
+        }
+      }
+    },
+    "Couldn't delete it": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie udało się usunąć"
+          }
+        }
+      }
+    },
+    "Your phone may be out of storage. Free some up, then try again.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "W telefonie może brakować miejsca. Zwolnij trochę i spróbuj jeszcze raz."
+          }
+        }
+      }
+    },
+    "The backup is over 4 GB, too big for one ZIP.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopia ma ponad 4 GB, to za dużo na jeden ZIP."
+          }
+        }
+      }
+    },
+    "The file is damaged.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plik jest uszkodzony."
           }
         }
       }

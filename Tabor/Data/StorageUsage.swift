@@ -49,8 +49,20 @@ enum StorageUsage {
         where ["zip", "csv"].contains(url.pathExtension) && url.lastPathComponent.hasPrefix("TABOR ") {
             try? fm.removeItem(at: url)
         }
+        // Where the whole shots were kept up to build 66 (now `ShotFile`).
+        try? fm.removeItem(at: fm.temporaryDirectory.appendingPathComponent("FullShots"))
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? fm.removeItem(at: support.appendingPathComponent(".default_SUPPORT"))
+        // Stickers of vehicles tracked before (`TrackService.writeSticker`): a Live Activity is
+        // gone from the Lock Screen within 12 hours.
+        guard let group = WidgetSnapshot.imageURL("track")?.deletingLastPathComponent() else { return }
+        let old = Date(timeIntervalSinceNow: -24 * 3600)
+        for url in (try? fm.contentsOfDirectory(at: group, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where url.lastPathComponent.hasPrefix("track-") {
+            if let made = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, made < old {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     static func text(_ bytes: Int64) -> String {

@@ -1,7 +1,7 @@
 {
- "source": "Warsaw ZTM vehicle database (fetched 2026-09-22) and the city's open data (fetched 2026-12-20), plus Warszawikia, the KMKM club, tramwar.pl, TransInfo, phototrans.eu and live GPS",
- "sourcePl": "Baza pojazdów ZTM Warszawa (stan z 2026-09-22) i otwarte dane miasta (stan z 2026-12-20), a także Warszawikia, klub KMKM, tramwar.pl, TransInfo, phototrans.eu i GPS na żywo",
- "fetched": "2026-12-21 14:41 UTC",
+ "source": "Warsaw ZTM vehicle database (fetched 2026-09-22) and the city's open data (fetched 2026-12-23), plus Warszawikia, the KMKM club, tramwar.pl, TransInfo, phototrans.eu and live GPS",
+ "sourcePl": "Baza pojazdów ZTM Warszawa (stan z 2026-09-22) i otwarte dane miasta (stan z 2026-12-23), a także Warszawikia, klub KMKM, tramwar.pl, TransInfo, phototrans.eu i GPS na żywo",
+ "fetched": "2026-12-23 21:37 UTC",
  "models": [
   {
    "id": "bus-solaris-urbino-18",
@@ -10,7 +10,7 @@
    "code": "Solaris Urbino 18",
    "kind": "BUS",
    "operators": ["MZA", "KM Łomianki"],
-   "fleet": 390,
+   "fleet": 388,
    "firstYear": 2008,
    "lastYear": 2026,
    "batches": [
@@ -192,7 +192,7 @@
      "operator": "MZA",
      "numbers": [
       8880, 8881, 8882, 8883, 8884, 8885, 8886, 8887, 8888, 8889,
-      8890, 8891, 8892, 8893, 8894, 8895, 8896, 8897, 8898, 8899
+      8890, 8891, 8892, 8893, 8895, 8896, 8897, 8898, 8899
      ]
     },
     {
@@ -202,7 +202,7 @@
      "operator": "MZA",
      "numbers": [
       8800, 8802, 8804, 8805, 8807, 8808,
-      8816, 8817,
+      8817,
       8823, 8824, 8825, 8826,
       8843
      ]
@@ -757,6 +757,13 @@
      "numbers": [8349]
     },
     {
+     "year": 2009,
+     "depotCode": "R-1",
+     "depotName": "Woronicza",
+     "operator": "MZA",
+     "numbers": [8894]
+    },
+    {
      "year": 2008,
      "depotCode": "R-4",
      "depotName": "Stalowa",
@@ -786,7 +793,7 @@
      "operator": "MZA",
      "numbers": [
       8809,
-      8810, 8812, 8815, 8818, 8819
+      8810, 8812, 8815, 8816, 8818, 8819
      ]
     }
    ]
@@ -1304,7 +1311,7 @@
    "code": "MAN A23",
    "kind": "BUS",
    "operators": ["MZA"],
-   "fleet": 130,
+   "fleet": 129,
    "firstYear": 2010,
    "lastYear": 2020,
    "batches": [
@@ -1335,7 +1342,7 @@
      "operator": "MZA",
      "numbers": [
       3400, 3401, 3402, 3403, 3404, 3405, 3406, 3407, 3408, 3409,
-      3410, 3411, 3412, 3413, 3414, 3415, 3416, 3417, 3418, 3419,
+      3410, 3411, 3412, 3413, 3414, 3415, 3416, 3417, 3419,
       3420, 3421, 3422, 3423, 3424, 3425, 3426, 3427, 3428, 3429,
       3430, 3431, 3432, 3433, 3434, 3435, 3436, 3437, 3438, 3439,
       3440, 3441, 3442, 3443, 3444, 3445, 3446, 3447, 3448, 3449,
@@ -1381,7 +1388,16 @@
      "source": "wawkom.waw.pl",
      "url": "https://wawkom.waw.pl/viewtopic.php?p=1177495#p1177495"
     }
-   }
+   },
+   "retiredBatches": [
+    {
+     "year": 2010,
+     "depotCode": "R-4",
+     "depotName": "Stalowa",
+     "operator": "MZA",
+     "numbers": [3418]
+    }
+   ]
   },
   {
    "id": "bus-solaris-urbino-12",
@@ -1825,32 +1841,32 @@
      "url": "https://www.htp.org.pl/10-rocznica-dostaw-solarisow-urbino-12-1411-1430-do-mza-warszawa/"
     },
     "1811": {
-     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
-     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
+     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
+     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
      "source": "Super Express",
      "url": "https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html"
     },
     "1812": {
-     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
-     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
+     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
+     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
      "source": "Super Express",
      "url": "https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html"
     },
     "1819": {
-     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
-     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
+     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
+     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
      "source": "Super Express",
      "url": "https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html"
     },
     "1843": {
-     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
-     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
+     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
+     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
      "source": "Super Express",
      "url": "https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html"
     },
     "1848": {
-     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
-     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
+     "pl": "Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.",
+     "en": "In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.",
      "source": "Super Express",
      "url": "https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html"
     }
@@ -4760,6 +4776,14 @@
     "36140": "suburbanBlue",
     "36141": "suburbanBlue",
     "36142": "suburbanBlue"
+   },
+   "notes": {
+    "36142": {
+     "pl": "W lutym 2026 jeździł jeszcze jako #35142. Później zmieniono mu numer.",
+     "en": "In February 2026 it was still running as #35142. It was renumbered later.",
+     "source": "phototrans.eu",
+     "url": "https://phototrans.eu"
+    }
    }
   },
   {
@@ -7120,6 +7144,18 @@
      "source": "tramwar.pl",
      "url": "https://www.tramwar.pl/tw105na.html"
     },
+    "1320": {
+     "pl": "Jeździ pod drugim cudzym numerem. W 1990 przyjechał z fabryki jako #1018: w papierach stary wagon po przebudowie, a naprawdę zupełnie nowy, bo tamten trafił do Wrocławia. W 2007 podczas naprawy przejął numer #1320 po tramwaju, który miał wypadek.",
+     "en": "It's on its second borrowed number. In 1990 it came from the factory as #1018: on paper an old tram rebuilt, really a brand new one, because the old one had gone to Wrocław. In 2007, during repairs, it took the number #1320 from a tram that had been in an accident.",
+     "source": "tramwar.pl",
+     "url": "https://www.tramwar.pl/twpodm.html"
+    },
+    "1374": {
+     "pl": "To dawny tramwaj z Gorzowa Wielkopolskiego, gdzie miał numer 136. W 2009 podczas remontu przejął numer #1374 po warszawskim wagonie, który miał wypadek.",
+     "en": "It used to be a tram in Gorzów Wielkopolski, where its number was 136. In 2009, during an overhaul, it took the number #1374 from a Warsaw tram that had been in an accident.",
+     "source": "tramwar.pl",
+     "url": "https://www.tramwar.pl/twpodm.html"
+    },
     "1381": {
      "pl": "Urodził się jako 105Nb. Gdy wiosną 2004 przebudowano go na 105Na, dostał nowy pulpit, aparaturę i napędy drzwi (pasażerowie przestali sami otwierać drzwi), ale siedzenia zostawiono mu wtedy stare, z 105Nb (dziś już ich nie ma).",
      "en": "It was born a 105Nb. When it was rebuilt as a 105Na in spring 2004 it got a new driver's desk, electrics and door drives (passengers could no longer open the doors themselves), but kept its old 105Nb seats at the time (they've since gone).",
@@ -7127,17 +7163,17 @@
      "url": "https://www.tramwar.pl/twstopiatki.html"
     },
     "1388": {
-     "pl": "Przyszedł z fabryki z szarym wnętrzem (poręcze, ściany, sufit, drzwi), gdy inne miały białe poręcze i drzwi. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.",
-     "en": "It came from the factory with a grey interior (handrails, walls, ceiling and doors) when the others had white handrails and doors. Today it's the last set in regular service still in the old red and yellow.",
+     "pl": "Ma numer po tramwaju tak awaryjnym, że w 1993 wrócił do fabryki, a ta sprzedała go do Grudziądza jako nowy. Wydało się, gdy spod farby zaczęły przebijać warszawskie numery. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.",
+     "en": "It has the number of a tram so unreliable that it went back to the factory in 1993, which sold it to Grudziądz as new. It came out when Warsaw's fleet numbers started showing through the paint. Today it's the last set in regular service still in the old red and yellow.",
      "source": "tramwar.pl",
-     "url": "https://www.tramwar.pl/twstopiatki.html",
+     "url": "https://www.tramwar.pl/twzpz.html",
      "coversRemark": true
     },
     "1389": {
-     "pl": "Przyszedł z fabryki z szarym wnętrzem (poręcze, ściany, sufit, drzwi), gdy inne miały białe poręcze i drzwi. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.",
-     "en": "It came from the factory with a grey interior (handrails, walls, ceiling and doors) when the others had white handrails and doors. Today it's the last set in regular service still in the old red and yellow.",
+     "pl": "Ma numer po tramwaju tak awaryjnym, że w 1993 wrócił do fabryki, a ta sprzedała go do Grudziądza jako nowy. Wydało się, gdy spod farby zaczęły przebijać warszawskie numery. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.",
+     "en": "It has the number of a tram so unreliable that it went back to the factory in 1993, which sold it to Grudziądz as new. It came out when Warsaw's fleet numbers started showing through the paint. Today it's the last set in regular service still in the old red and yellow.",
      "source": "tramwar.pl",
-     "url": "https://www.tramwar.pl/twstopiatki.html"
+     "url": "https://www.tramwar.pl/twzpz.html"
     },
     "1405": {
      "pl": "Po remoncie NG III przygotowano go do jazdy solo, ale nigdy tak nie wyjechał. Dlatego, choć jest drugim wagonem składu 1406+1405, od 2010 ma własne piasecznice.",
@@ -11158,7 +11194,15 @@
    ],
    "vintage": false,
    "onTest": false,
-   "works": true
+   "works": true,
+   "notes": {
+    "388": {
+     "pl": "W 2010 sieć trakcyjną filmowała tu zwykła kamera JVC, przypięta do żółtej poręczy i skierowana w górę, w świetlik. Pod spodem wciąż wisiała rączka od statywu.",
+     "en": "In 2010 the overhead wires were filmed from here with an ordinary JVC camcorder, clamped to a yellow handrail and pointed up at the skylight. The tripod handle was still hanging off it.",
+     "source": "tramwar.pl",
+     "url": "https://www.tramwar.pl/u0388-5705.html"
+    }
+   }
   }
  ],
  "codedWorksModels": [
@@ -11368,7 +11412,7 @@
    "kind": "TRAM",
    "number": 3193,
    "from": "2026-12-12",
-   "to": "2026-12-27",
+   "to": "2027-01-03",
    "name": "CHRISTMAS 2026",
    "namePl": "ŚWIĘTA 2026",
    "event": "christmas",

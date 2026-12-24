@@ -62,19 +62,46 @@ struct LaunchGate: View {
     @AppStorage(Self.onboardedKey) private var onboarded = false
 
     var body: some View {
-        if onboarded {
+        if TaborStore.failed {
+            BookWontOpen()
+        } else if onboarded {
             RootView()
                 .transition(.opacity)
         } else {
-            UnonboardedGate { withAnimation(.easeInOut(duration: 0.35)) { onboarded = true } }
+            UnonboardedGate(hasCatches: { onboarded = true }) { withAnimation(.easeInOut(duration: 0.35)) { onboarded = true } }
                 .transition(.opacity)
         }
+    }
+}
+
+/// The book's file wouldn't open (`TaborStore.failed`). Nothing else of the app comes up: it
+/// would show an empty book, on the widgets too, and a catch stuck in now would be gone by
+/// the next launch.
+private struct BookWontOpen: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("Couldn't open your book")
+                .font(TaborFont.grotesk(24, 700))
+                .foregroundStyle(Palette.ink)
+            Text("Nothing has been deleted. Your phone may be out of storage: free some up, then close TABOR completely and open it again.")
+            Text("Don't delete TABOR, or your book goes with it. If this keeps coming back, write to me:")
+            Link("tabor@thefilip.com", destination: URL(string: "mailto:tabor@thefilip.com")!)
+                .font(TaborFont.grotesk(15, 600))
+                .tint(Palette.yellow)
+        }
+        .font(TaborFont.grotesk(15, 400))
+        .foregroundStyle(Palette.sub)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.bg.ignoresSafeArea())
     }
 }
 
 /// Only attached while `onboarded` is false, so onboarded launches avoid a root `@Query`
 /// that would otherwise re-evaluate `LaunchGate` whenever the book changes.
 private struct UnonboardedGate: View {
+    let hasCatches: () -> Void
     let finish: () -> Void
     @Query(Self.oneCatch) private var anyCatch: [Sighting]
 
@@ -86,8 +113,8 @@ private struct UnonboardedGate: View {
 
     var body: some View {
         if !anyCatch.isEmpty {
-            RootView()
-                .transition(.opacity)
+            // Remembered, or deleting the last catch would bring the onboarding back.
+            Palette.bg.ignoresSafeArea().onAppear(perform: hasCatches)
         } else {
             OnboardingView(done: finish)
                 .transition(.opacity)
@@ -133,9 +160,21 @@ final class Router {
     /// back to CATCH while they're already in flight.
     var readingLockedFolders: Set<URL> = []
 
+    /// Shots from before iOS closed the app are waiting in `ShotFile.left`.
+    var shotsLeft = false
+
+    /// Whatever's open over the tabs, out of the way of where a link, a control or a shared photo
+    /// leads, which came up behind it. A reveal stays: its catch isn't in the book yet.
+    func closeSheets() {
+        guard !hasReveal else { return }
+        UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.compactMap(\.keyWindow).first?
+            .rootViewController?.dismiss(animated: false)
+    }
+
     /// Shots from the Lock Screen camera (#107), once the phone is unlocked.
     func catchLocked() {
         guard lockedFolders.contains(where: { !readingLockedFolders.contains($0) && LockedShot.hasShots(in: $0) }) else { return }
+        closeSheets()
         tab = .catchTab
         bookPath.removeAll()
         incomingPhotos += 1
@@ -144,6 +183,7 @@ final class Router {
     /// A photo shared to TABOR: catch it on CATCH, like one picked from the library.
     func catchShared() {
         guard !ShareInbox.isEmpty else { return }
+        closeSheets()
         tab = .catchTab
         bookPath.removeAll()
         incomingPhotos += 1
@@ -252,7 +292,9 @@ struct RootView: View {
             if keeps(.book) { BookTab(tabBarHeight: tabBarHeight).equatable().tabLayer(on: router.tab == .book) }
             if keeps(.me) { MeView().equatable().tabLayer(on: router.tab == .me) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Never taller than the room there is: with the keyboard up in a sheet, CATCH with its tip
+        // showing doesn't fit, and growing past it had the layout chase a rounding error for ever.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         // Folding or unfolding the phone flips it, and every screen lays itself out again.
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             wide = WideLayout.isWide(size)
@@ -263,7 +305,7 @@ struct RootView: View {
                 UndoToast {
                     let reopen = undo.closedPage
                     Haptics.shared.tick()
-                    guard let back = withAnimation(.snappy, { undo.undo(in: context) }) else { return }
+                    guard let back = withAnimation(.snappy, { undo.undo(in: context) }) else { return Haptics.shared.nope() }
                     if reopen { router.openVehicle(modelId: back.modelId, number: back.number) }
                 }
                 .padding(.bottom, 12)
@@ -306,6 +348,13 @@ struct RootView: View {
             // camera starts in the meantime.
             if old == .background, phase != .background {
                 if wasAway, !sent, !router.hasReveal, !router.capturing { LaunchTiming.warm() }
+                // Kept in memory for days, the app never launched afresh to look for new vehicles.
+                if wasAway {
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        await FleetUpdater.checkIfDue()
+                    }
+                }
                 wasAway = false
                 if !sent { router.tab = .catchTab }
             }
@@ -325,6 +374,7 @@ struct RootView: View {
         }
         // The Lock Screen / Control Center control lands here.
         .onReceive(NotificationCenter.default.publisher(for: .taborOpenCatch)) { _ in
+            router.closeSheets()
             router.tab = .catchTab
             // They've found the control on their own: no need to tip them off about it.
             UserDefaults.standard.set(true, forKey: CatchControlTip.seenKey)
@@ -347,6 +397,7 @@ struct RootView: View {
         .onContinueUserActivity(NSUserActivityTypeLockedCameraCapture) { _ in router.catchLocked() }
         .onReceive(NotificationCenter.default.publisher(for: .taborOpenHunt)) { _ in
             sent = true
+            router.closeSheets()
             router.tab = .hunt
             UserDefaults.standard.set(true, forKey: CatchControlTip.seenKey)
         }
@@ -354,7 +405,9 @@ struct RootView: View {
         .onOpenURL { url in
             sent = true
             if url == ShareInbox.url { return router.catchShared() }
-            switch WidgetLink.target(url) {
+            let target = WidgetLink.target(url)
+            if target != nil { router.closeSheets() }
+            switch target {
             case .book:
                 router.tab = .book
                 router.bookPath.removeAll()
@@ -398,16 +451,22 @@ struct RootView: View {
         }
         .sheet(item: $router.supportSheet) { reason in TipSheet(reason: reason) }
         // What's new, once after an update, and never over a catch the app was opened for
-        // (a share, the Lock Screen camera): then it waits for the next launch.
+        // (a share, the Lock Screen camera) or a page a link opened: then it waits for the next launch.
         .task {
             guard WhatsNew.due else { return }
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled, !router.hasReveal, !router.capturing, !router.finishing,
-                  router.supportSheet == nil else { return }
+                  router.supportSheet == nil, !sent else { return }
             WhatsNew.record()
             whatsNew = true
         }
         .sheet(isPresented: $whatsNew) { WhatsNewSheet() }
+        // The shots iOS closed the app on, back on their reveal, as they'd be had it stayed open.
+        .task {
+            guard await ShotFile.anyLeft() else { return }
+            router.shotsLeft = true
+            router.incomingPhotos += 1
+        }
         // Not while the camera is starting: none of these is in a hurry.
         .task {
             try? await Task.sleep(for: .seconds(1.5))
@@ -486,7 +545,7 @@ private struct BookChores: View, Equatable {
                 guard !Task.isCancelled else { return }
                 BookState.shared.storeBadges(earned, for: records)
                 if badges.update(earned) { router.badgeEarned() }
-                let unweathered = FetchDescriptor<Sighting>(predicate: #Predicate { $0.weatherCode == nil && $0.latitude != nil })
+                let unweathered = FetchDescriptor<Sighting>(predicate: #Predicate { $0.weatherCode == nil && ($0.latitude != nil || $0.district != nil) })
                 await WeatherService.backfill((try? context.fetch(unweathered)) ?? [], context: context)
             }
             // Refresh the Home / Lock Screen widgets whenever what they show could have changed.

@@ -32,7 +32,8 @@ final class BurstQueue {
     /// Everything about the shot that was true at the shutter goes in with it: the place being
     /// worked out, the vehicles around, the date.
     func add(_ data: Data, fromCamera: Bool, date: Date, mode: CatchMode, nearby: [NearbyVehicle],
-             geotag: Task<Geotag?, Never>?, full: FullShot? = nil, record: DebugRecord?, manual: [Int: String]) {
+             geotag: Task<Geotag?, Never>?, full: FullShot? = nil, file: ShotFile? = nil, record: DebugRecord?,
+             manual: [Int: String]) {
         let shot = Shot()
         let id = shot.id
         shots.append(shot)
@@ -50,6 +51,7 @@ final class BurstQueue {
             d.date = date
             d.geotag = geotag
             d.full = full
+            d.file = file
             d.preview = await preview.value
             update(id) { $0.draft = d }
         }
@@ -74,7 +76,8 @@ final class BurstQueue {
         var order: [Burst.Shot] = []
         for (i, d) in drafts.enumerated() {
             let model = d.modelId.flatMap(catalog.model(id:))
-            let score = await d.photoRead?.value.candidates.first { $0.number == d.number }?.score ?? 0
+            // A number can be read more than once in a photo: by its best read.
+            let score = await d.photoRead?.value.candidates.filter { $0.number == d.number }.map(\.score).max() ?? 0
             let cut = await d.sticker?.value
             order.append(Burst.Shot(
                 index: i, number: d.number, modelId: d.modelId, tier: model?.tier, score: score, hasSticker: cut != nil,

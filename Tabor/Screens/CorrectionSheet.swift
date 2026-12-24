@@ -189,6 +189,11 @@ struct CorrectionSheet: View {
                     SectionHeading((candidates.isEmpty ? String(localized: "PICK THE MODEL") : String(localized: "SOMETHING ELSE")).sentenceCased)
                         .padding(.top, 22)
                         .padding(.bottom, 8)
+                    // Under four digits it's most likely still being typed.
+                    if let number, number >= 1000, !catalog.isKnown(number: number) {
+                        reportLink(number)
+                            .padding(.bottom, 12)
+                    }
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 13, weight: .semibold))
@@ -239,7 +244,10 @@ struct CorrectionSheet: View {
                         // changed since, leaving a model picked for another number that ZTM
                         // doesn't list under this one.
                         let listed = number.flatMap { n in modelId.flatMap(catalog.model(id:)).map { $0.numbers.contains(n) } }
-                        draft.modelPickedByHand = pickedByHand || listed == false
+                        // A pick saved for this number before wins over the database until it's
+                        // corrected, so choosing another model has to reach it.
+                        let saved = number.flatMap { manual.map[$0] }
+                        draft.modelPickedByHand = pickedByHand || listed == false || (saved != nil && saved != modelId)
                         if let finding = draft.wrapFinding, sameVehicle, wrapOn != (draft.wrap != nil) {
                             draft.wrap = wrapOn ? finding.wrap : nil
                             draft.debug?.log(wrapOn ? "wrap-confirmed" : "wrap-off", number: number, modelId: modelId, note: finding.wrap.id)
@@ -330,6 +338,8 @@ struct CorrectionSheet: View {
             // Picked: the keyboard would only hide the model it just matched.
             lineFocused = false
             numberFocused = false
+            // Always a number, even when a code was being typed.
+            codeMode = false
             numberText = String(v.number)
             kind = v.kind
             // The line comes along unless you typed one yourself.
@@ -405,10 +415,10 @@ struct CorrectionSheet: View {
         .buttonStyle(RowPressStyle())
     }
 
-    private func modelRow(_ m: VehicleModel, number: Int?) -> some View {
+    @ViewBuilder private func modelRow(_ m: VehicleModel, number: Int?) -> some View {
         let on = m.id == modelId
         let inDatabase = number.map { m.numbers.contains($0) } ?? false
-        return Button {
+        Button {
             Haptics.shared.detent()
             modelId = m.id
             // Only remember it as a manual override when it disagrees with ZTM.
@@ -440,6 +450,27 @@ struct CorrectionSheet: View {
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(RowPressStyle())
+        // Under the row, so nothing above your finger moves.
+        if on, !inDatabase, let number, catalog.isKnown(number: number) {
+            reportLink(number)
+                .padding(.vertical, 6)
+        }
+    }
+
+    /// The vehicle form on GitHub with the number filled in: for one the database lacks, or has
+    /// under another model than the one you picked.
+    private func reportLink(_ number: Int) -> some View {
+        let form = URL(string: "https://github.com/TheFilipcom4607/tabor/issues/new?template=3-vehicle.yml")!
+        return Link(destination: form.appending(queryItems: [URLQueryItem(name: "numbers", value: FleetNumber.label(number))])) {
+            (Text("Vehicle missing, or its model wrong?").foregroundStyle(Palette.sub)
+                + Text(verbatim: " ")
+                + Text("Report it on GitHub and I'll check.").foregroundStyle(Palette.yellow))
+                .font(TaborFont.grotesk(12.5))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hitArea(top: 6, bottom: 6, sides: 0)
+        }
     }
 
     /// Nothing was read, which is all the camera gets off a works car with a code painted on
@@ -458,13 +489,17 @@ struct CorrectionSheet: View {
         codeMode ? catalog.vehicle(code: numberText)?.number : Int(numberText)
     }
 
-    /// When the number maps to exactly one model, select it for the user.
+    /// When the number maps to exactly one model, select it for the user. When it doesn't, the
+    /// model left from the number before goes, unless you picked it: Done would have saved it
+    /// as your own pick for this one, for every later catch.
     private func autoPick() {
         guard let n = typedNumber else { return }
         if case .certain(let m) = catalog.match(number: n, kind: kind, manual: manual.map) {
             if modelId != m.id { Haptics.shared.numberLocked(isNew: false) }
             modelId = m.id
             pickedByHand = false
+        } else if !pickedByHand, modelId.flatMap(catalog.model(id:))?.has(n) != true {
+            modelId = n == draft.number ? draft.modelId : nil
         }
     }
 

@@ -83,8 +83,8 @@ struct BurstRevealView: View {
     private func next(_ draft: CatchDraft?, from card: Int) {
         // A card moves the burst on once: a late save or a second tap mustn't skip the next one.
         guard card == cards.index, card < cards.current.count else { return }
-        // The summary holds the cards long after their last chance to reframe.
-        for shot in cards.cards[cards.index].shots { shot.full?.file.discard() }
+        // In the book or passed over, and the summary holds the cards long after either.
+        for shot in cards.cards[cards.index].shots { shot.file?.discard() }
         if let draft { cards.stuck.append(draft) }
         let n = cards.index + 1
         HangLog.mark("card \(n + 1)")
@@ -116,11 +116,21 @@ private struct BurstSummary: View {
 
     private let catalog = Fleet.catalog
 
+    /// Everything that went in: a tram's second car and other vehicles added from the shot too.
+    private var caught: [(number: Int, model: VehicleModel)] {
+        stuck.flatMap { d -> [(number: Int, model: VehicleModel)] in
+            guard let n = d.number, let model = d.modelId.flatMap(catalog.model(id:)) else { return [] }
+            let second = d.partner.flatMap { p in catalog.secondCarModel(p, of: n, model: model).map { (number: p, model: $0) } }
+            return [(n, model)] + [second].compactMap { $0 }
+                + d.alsoInShot.filter { d.alsoAdded.contains($0.number) }.map { ($0.number, $0.model) }
+        }
+    }
+
     var body: some View {
-        let models = stuck.compactMap { $0.modelId.flatMap(catalog.model(id:)) }
-        let newVehicles = Set(stuck.compactMap { d in
-            d.number.flatMap { n in d.modelId.flatMap { before.vehicle(number: n, modelId: $0) == nil ? "\($0)#\(n)" : nil } }
-        }).count
+        let caught = caught
+        let models = caught.map(\.model)
+        let newVehicles = Set(caught.filter { before.vehicle(number: $0.number, modelId: $0.model.id) == nil }
+            .map { "\($0.model.id)#\($0.number)" }).count
         let newModels = Set(models.map(\.id).filter { before.ownedCount(modelId: $0) == 0 }).count
         let rarest = models.min { Wanted.huntRank($0.tier) < Wanted.huntRank($1.tier) }
         let glow: Color = stuck.contains { $0.wrap != nil }
@@ -128,7 +138,7 @@ private struct BurstSummary: View {
             : (rarest?.tier == .common ? Palette.yellow : rarest?.tier.color) ?? Palette.yellow
 
         VStack(alignment: .leading, spacing: 0) {
-            Mono("\(stuck.count) CAUGHT", size: 12, weight: 600, spacing: 0.08, color: Palette.yellow)
+            Mono("\(caught.count) CAUGHT", size: 12, weight: 600, spacing: 0.08, color: Palette.yellow)
                 .padding(.top, safeTop < 20 ? 24 : 20)
             Text("All in the book")
                 .font(TaborFont.grotesk(27, 700))

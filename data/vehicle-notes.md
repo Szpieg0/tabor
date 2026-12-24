@@ -2,7 +2,7 @@
 
 Built from `Tabor/Resources/fleet.json` by `scripts/export_models_csv.py`: don't edit it by hand. The notes live in `NOTES`, `YEAR_NOTES` and the batch lists in `scripts/fetch_fleet.py`.
 
-130 notes on 825 vehicles.
+138 notes on 829 vehicles.
 
 ## Trams
 
@@ -37,6 +37,14 @@ Najstarszy zachowany gdański tramwaj elektryczny, zbudowany w 1927. Woził pasa
 *Gdańsk's oldest surviving electric tram, built in 1927. It carried passengers there until 1973 and got its original look back in 2025. It reached Warsaw on a low-loader on 12 August 2026: its first trip this far from home.*
 
 Source: [pulsgdanska.pl](https://pulsgdanska.pl/wiadomosci-gdansk/ten-tramwaj-ma-99-lat-wlasnie-ruszyl-z-gdanska-w-niezwykla-podroz/Mtuetq8JyATqKwn6ddal)
+
+### #388 Konstal 13N overhead line measuring car
+
+W 2010 sieć trakcyjną filmowała tu zwykła kamera JVC, przypięta do żółtej poręczy i skierowana w górę, w świetlik. Pod spodem wciąż wisiała rączka od statywu.
+
+*In 2010 the overhead wires were filmed from here with an ordinary JVC camcorder, clamped to a yellow handrail and pointed up at the skylight. The tripod handle was still hanging off it.*
+
+Source: [tramwar.pl](https://www.tramwar.pl/u0388-5705.html)
 
 ### #403, #445–446 Gdańsk type K
 
@@ -126,6 +134,22 @@ Pierwszy skład 105Na po remoncie NG III (skończonym w lipcu 2011), z którego 
 
 Source: [tramwar.pl](https://www.tramwar.pl/tw105na.html)
 
+### #1320 Konstal 105Na
+
+Jeździ pod drugim cudzym numerem. W 1990 przyjechał z fabryki jako #1018: w papierach stary wagon po przebudowie, a naprawdę zupełnie nowy, bo tamten trafił do Wrocławia. W 2007 podczas naprawy przejął numer #1320 po tramwaju, który miał wypadek.
+
+*It's on its second borrowed number. In 1990 it came from the factory as #1018: on paper an old tram rebuilt, really a brand new one, because the old one had gone to Wrocław. In 2007, during repairs, it took the number #1320 from a tram that had been in an accident.*
+
+Source: [tramwar.pl](https://www.tramwar.pl/twpodm.html)
+
+### #1374 Konstal 105Na
+
+To dawny tramwaj z Gorzowa Wielkopolskiego, gdzie miał numer 136. W 2009 podczas remontu przejął numer #1374 po warszawskim wagonie, który miał wypadek.
+
+*It used to be a tram in Gorzów Wielkopolski, where its number was 136. In 2009, during an overhaul, it took the number #1374 from a Warsaw tram that had been in an accident.*
+
+Source: [tramwar.pl](https://www.tramwar.pl/twpodm.html)
+
 ### #1381 Konstal 105Na
 
 Urodził się jako 105Nb. Gdy wiosną 2004 przebudowano go na 105Na, dostał nowy pulpit, aparaturę i napędy drzwi (pasażerowie przestali sami otwierać drzwi), ale siedzenia zostawiono mu wtedy stare, z 105Nb (dziś już ich nie ma).
@@ -144,11 +168,11 @@ Source: [tramwar.pl](https://www.tramwar.pl/twmod.html)
 
 ### #1388–1389 Konstal 105Na
 
-Przyszedł z fabryki z szarym wnętrzem (poręcze, ściany, sufit, drzwi), gdy inne miały białe poręcze i drzwi. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.
+Ma numer po tramwaju tak awaryjnym, że w 1993 wrócił do fabryki, a ta sprzedała go do Grudziądza jako nowy. Wydało się, gdy spod farby zaczęły przebijać warszawskie numery. Dziś to ostatni liniowy skład w starych czerwono-żółtych barwach.
 
-*It came from the factory with a grey interior (handrails, walls, ceiling and doors) when the others had white handrails and doors. Today it's the last set in regular service still in the old red and yellow.*
+*It has the number of a tram so unreliable that it went back to the factory in 1993, which sold it to Grudziądz as new. It came out when Warsaw's fleet numbers started showing through the paint. Today it's the last set in regular service still in the old red and yellow.*
 
-Source: [tramwar.pl](https://www.tramwar.pl/twstopiatki.html)
+Source: [tramwar.pl](https://www.tramwar.pl/twzpz.html)
 
 ### #1391 Konstal 105Ni
 
@@ -696,11 +720,43 @@ Nowa generacja elektrycznego Urbino: napęd rozłożono po całym autobusie, wi�
 
 Source: [solarisbus.com, mza.waw.pl](https://www.solarisbus.com/en/press/more-electric-solaris-buses-for-warsaw-mza-orders-as-many-as-79-vehicles-2351)
 
-### #1811–1812, #1819, #1843, #1848 Solaris Urbino 12
+### #1811 Solaris Urbino 12
 
-Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
+Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1812, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
 
-*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
+*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1812, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
+
+Source: [Super Express](https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html)
+
+### #1812 Solaris Urbino 12
+
+Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1819, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
+
+*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1819, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
+
+Source: [Super Express](https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html)
+
+### #1819 Solaris Urbino 12
+
+Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1843, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
+
+*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1843, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
+
+Source: [Super Express](https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html)
+
+### #1843 Solaris Urbino 12
+
+Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1848) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
+
+*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1848), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
+
+Source: [Super Express](https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html)
+
+### #1848 Solaris Urbino 12
+
+Jesienią 2026, tydzień po ostatnich kursach w Warszawie, pojechał z czterema innymi Urbino 12 (#1811, #1812, #1819, #1843) do Drohobycza na Ukrainie: to dar MZA i KMKM dla tamtejszego Caritasu. Członkowie klubu sami je tam zawieźli, z ponad 20 tonami darów w środku, m.in. na budowę hospicjum. Dostał dodatkowe ładowarki USB i wyświetlacz po ukraińsku, a gdy brakuje prądu, może służyć jako miejsce, gdzie można się ogrzać i zjeść ciepły posiłek.
+
+*In autumn 2026, a week after its last runs in Warsaw, it went to Drohobych in Ukraine with four other Urbino 12s (#1811, #1812, #1819, #1843), a gift from MZA and the KMKM club to the local Caritas. Club members drove them there themselves, with over 20 tonnes of aid inside, including materials for a hospice. It got extra USB chargers and a display set up in Ukrainian, and during power cuts it can be a place to warm up and get a hot meal.*
 
 Source: [Super Express](https://www.se.pl/warszawa/trzaskowski-oddaje-je-ukrainie-autobusy-pojada-do-drohobycza-aa-NRgc-ktYy-iuRY.html)
 
@@ -1037,6 +1093,14 @@ Pierwszy z nowych MAN-ów ReloBusu, który wyjechał na miasto: 1 grudnia 2026 o
 *The first of ReloBus's new MANs to head out: on 1 December 2026 it left the Klaudyn depot at 3:34 and set off on its first run at 4:26, on line 719 from Leszno.*
 
 Source: [phototrans.eu](https://phototrans.eu/14,1411740,0.html)
+
+### #36142 Isuzu Citiport 12
+
+W lutym 2026 jeździł jeszcze jako #35142. Później zmieniono mu numer.
+
+*In February 2026 it was still running as #35142. It was renumbered later.*
+
+Source: [phototrans.eu](https://phototrans.eu)
 
 ### #70504 Ikarus Zemun IK-160P
 

@@ -1,7 +1,8 @@
 import CoreLocation
 
 struct Geotag {
-    let coordinate: CLLocationCoordinate2D
+    /// Nil from an approximate location: a pin kilometres off would be a lie.
+    let coordinate: CLLocationCoordinate2D?
     let street: String?
     let district: String?
 }
@@ -36,6 +37,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     @ObservationIgnored private var pending: [CheckedContinuation<CLLocation?, Never>] = []
     /// Who wants continuous updates, and whether they need them precise.
     @ObservationIgnored private var watchers: [String: Bool] = [:]
+    /// Continuous updates are on: for a watcher, or for a shutter still waiting after the last one left.
+    @ObservationIgnored private var updating = false
     /// The best fix seen while a shutter waits for a precise one.
     @ObservationIgnored private var best: CLLocation?
     @ObservationIgnored private var giveUp: Task<Void, Never>?
@@ -44,6 +47,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     static let preciseEnough: CLLocationAccuracy = 25
     /// How long a shutter waits for a precise fix before taking the best one so far.
     static let preciseWait: Duration = .seconds(10)
+    /// Rougher than this can't tell one street from the next.
+    static let streetReach: CLLocationAccuracy = 100
     @ObservationIgnored private var headingWatchers: Set<String> = []
 
     override init() {
@@ -62,16 +67,25 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// so iOS pauses this when TABOR leaves the screen.
     func startUpdating(_ client: String, precise: Bool = true) {
         requestPermission()
-        let first = watchers.isEmpty
         watchers[client] = precise
         applyAccuracy()
-        if first { manager.startUpdatingLocation() }
+        if !updating {
+            updating = true
+            manager.startUpdatingLocation()
+        }
     }
 
     func stopUpdating(_ client: String) {
         guard watchers.removeValue(forKey: client) != nil else { return }
         applyAccuracy()
-        if watchers.isEmpty { manager.stopUpdatingLocation() }
+        stopIfUnwanted()
+    }
+
+    /// Not while a shutter waits: a catch stuck in quickly, then another tab, and its place was lost.
+    private func stopIfUnwanted() {
+        guard updating, watchers.isEmpty, pending.isEmpty else { return }
+        updating = false
+        manager.stopUpdatingLocation()
     }
 
     /// Precise while a screen or a shutter needs it, rough otherwise.
@@ -114,13 +128,20 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     func geotag() async -> Geotag? {
         requestPermission()
         guard let loc = await currentLocation() else { return nil }
-        return await geotag(loc)
+        return await geotag(loc, approximate: manager.accuracyAuthorization == .reducedAccuracy)
     }
 
-    /// Reverse-geocodes a known position (e.g. from an imported photo's EXIF).
-    func geotag(_ loc: CLLocation) async -> Geotag? {
+    /// Reverse-geocodes a known position (e.g. from an imported photo's EXIF). An `approximate`
+    /// one (all a phone may be set to give TABOR) is off by kilometres: it names the district only.
+    func geotag(_ loc: CLLocation, approximate: Bool = false) async -> Geotag? {
         let mark = try? await CLGeocoder().reverseGeocodeLocation(loc, preferredLocale: Locale(identifier: "pl_PL")).first
-        return Geotag(coordinate: loc.coordinate, street: mark?.thoroughfare, district: mark?.subLocality)
+        if approximate {
+            // By the outlines first, as "Every district" has no pin to go by.
+            let district = Districts.at(loc.coordinate.latitude, loc.coordinate.longitude) ?? mark?.subLocality
+            return district.map { Geotag(coordinate: nil, street: nil, district: $0) }
+        }
+        return Geotag(coordinate: loc.coordinate, street: loc.horizontalAccuracy <= Self.streetReach ? mark?.thoroughfare : nil,
+                      district: mark?.subLocality)
     }
 
     private func currentLocation() async -> CLLocation? {
@@ -136,7 +157,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             best = nil
             applyAccuracy()
             // Running updates pick up the new accuracy on their own; otherwise ask once.
-            if watchers.isEmpty { manager.requestLocation() }
+            if !updating { manager.requestLocation() }
             giveUp = Task { [weak self] in
                 try? await Task.sleep(for: Self.preciseWait)
                 guard !Task.isCancelled, let self else { return }
@@ -151,8 +172,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         latest = loc
         guard !pending.isEmpty else { return }
         if best.map({ loc.horizontalAccuracy <= $0.horizontalAccuracy }) ?? true { best = loc }
-        // A one-off request answers once, so take what it gives.
-        if loc.horizontalAccuracy <= Self.preciseEnough || watchers.isEmpty { resolve(loc) }
+        // A one-off request answers once, so take what it gives. With only the approximate
+        // location allowed nothing better is coming either.
+        if loc.horizontalAccuracy <= Self.preciseEnough || !updating || manager.accuracyAuthorization == .reducedAccuracy { resolve(loc) }
     }
 
     /// Answers every waiting shutter and lets the GPS go back to sleep.
@@ -163,6 +185,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         let conts = pending
         pending.removeAll()
         applyAccuracy()
+        stopIfUnwanted()
         conts.forEach { $0.resume(returning: loc) }
     }
 
@@ -195,7 +218,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         // Running updates keep trying after a miss; a one-off request is over.
         Task { @MainActor in
-            if self.watchers.isEmpty, !self.pending.isEmpty { self.resolve(self.best) }
+            if !self.updating, !self.pending.isEmpty { self.resolve(self.best) }
         }
     }
 }

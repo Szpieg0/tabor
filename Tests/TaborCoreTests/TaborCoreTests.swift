@@ -662,6 +662,20 @@ private func fleet(_ fetched: String?) -> FleetCatalog {
     #expect(manifest.files == ["a.jpg", "a.png"])
 }
 
+@Test func backupKeepsWhichCoupledCarIsOnTop() throws {
+    let shot = Date(timeIntervalSince1970: 1_790_000_000.25)
+    let a = BackupManifest.Sighting(id: UUID(), number: 1252, modelId: "t", date: shot)
+    let b = BackupManifest.Sighting(id: UUID(), number: 1251, modelId: "t", date: shot.addingTimeInterval(-0.001), pairedWith: 1252)
+    let data = try BackupManifest(sightings: [a, b], manual: []).encoded()
+    let back = try BackupManifest.decode(data)
+    #expect(back.sightings == [a, b])
+    // Backups made before this had whole seconds only.
+    let old = String(decoding: data, as: UTF8.self).replacing(/\ *"fraction" : [^\n]*\n/, with: "")
+    #expect(!old.contains("fraction"))
+    let restored = try BackupManifest.decode(Data(old.utf8)).sightings
+    #expect(restored[0].date > restored[1].date)
+}
+
 @Test func zipReaderRejectsGarbage() {
     #expect(throws: ZipError.notAZip) { try ZipReader(data: Data("not a zip at all, sorry".utf8)) }
 }
@@ -829,6 +843,11 @@ private func any(_ modelId: String? = nil, number: Int? = nil, date: Date = day(
     let street = ["105", "112", "119", "N14", "4"].map { any(line: $0, street: "Puławska") }
     #expect(eval(street)["busy-street"]!.earned)
     #expect(eval(street.dropLast() + [any(line: "4", street: "Marszałkowska")])["busy-street"]!.progress == 4)
+    // "n14", "N14 " and "N14" are one line, in the stats too.
+    let typed = [any(line: "n14", street: "Marszałkowska"), any(line: "N14 ", street: "Marszałkowska"), any(line: "N14", street: "Marszałkowska")]
+    #expect(eval(typed)["busy-street"]!.progress == 1)
+    let stats = PeriodStats(typed, period: .all, catalog: catalog)
+    #expect(stats.lines == 1 && stats.topLines.map(\.name) == ["N14"])
 }
 
 @Test func weatherBadges() {
@@ -952,7 +971,7 @@ private func fixture(_ name: String) -> Data {
 }
 
 /// A minute after the fixtures were fetched from api.um.warszawa.pl.
-private let fixtureNow = LiveFeed.warsawTime("2026-09-25 19:24:00")!
+private let fixtureNow = LiveFeed.warsawTime("2026-09-25 19:24:00", near: .now)!
 
 /// Plac Defilad, and a point `metres` due north of it.
 private let here = (lat: 52.2319, lon: 21.0067)
@@ -983,6 +1002,18 @@ private func nearby(_ vehicles: [LiveVehicle]) -> [NearbyVehicle] {
     // Nearly every live number is in the ZTM database.
     let known = (buses + trams).filter { catalog.isKnown(number: $0.number, kind: $0.kind) }
     #expect(known.count >= 60)
+}
+
+@Test func theRepeatedHourInOctoberIsReadAsTheNearerPass() throws {
+    // 31 Oct 2027: 3:00 summer time is 2:00 winter time, so 2:30 comes at 0:30 and 1:30 UTC.
+    let summer = Date(timeIntervalSince1970: 1_824_942_600), winter = summer + 3600
+    #expect(LiveFeed.warsawTime("2027-10-31 02:30:00", near: summer + 20) == summer)
+    #expect(LiveFeed.warsawTime("2027-10-31 02:30:00", near: winter + 20) == winter)
+    // The hours either side only come once, however old the row.
+    #expect(LiveFeed.warsawTime("2027-10-31 01:59:00", near: winter) == summer - 31 * 60)
+    #expect(LiveFeed.warsawTime("2027-10-31 03:00:00", near: winter + 86_400) == winter + 1800)
+    let row = Data(#"[{"Lines":"N14","Lon":21.0,"VehicleNumber":"1294","Time":"2027-10-31 02:30:00","Lat":52.2,"Brigade":"1"}]"#.utf8)
+    #expect(try LiveFeed.parse(row, kind: .bus, now: winter + 20).count == 1)
 }
 
 @Test func liveFeedErrorsAndStaleRows() {
@@ -1955,6 +1986,19 @@ private let n13 = catalog.model(id: "tram-konstal-13n")!
     #expect(two.adjustment.partners.isEmpty && two.adjustment.rescued.isEmpty)
 }
 
+@Test func aRealBusIsNotRescuedIntoATram() {
+    // #8506 is a bus missing from the feed; tram 3506 runs past.
+    let around = nearby([live(3506, .tram, metres: 60)])
+    for mode in [CatchMode.auto, .bus] {
+        let (out, adj) = LiveHints.adjust([(8506, 3.1)], nearby: around, catalog: catalog, mode: mode)
+        #expect(adj.rescued.isEmpty)
+        #expect(out.max { $0.score < $1.score }?.number == 8506)
+    }
+    // On TRAM it can't be the bus.
+    #expect(LiveHints.adjust([(8506, 3.1)], nearby: around, catalog: catalog, mode: .tram).adjustment.rescued
+            == [LiveHints.Rescue(from: 8506, to: 3506)])
+}
+
 @Test func coupledCarTakesItsSetsLine() {
     let snap = LiveSnapshot(vehicles: [live(1282, .tram, line: "9", metres: 60)], fetched: fixtureNow)
     let near = nearby([live(1282, .tram, line: "9", metres: 60)])
@@ -2390,6 +2434,11 @@ private var warsaw: Calendar {
     #expect(eastbound.project((plan.path.first!.latitude, plan.path.first!.longitude))!.along < 1)
     #expect(eastbound.project((plan.path.last!.latitude, plan.path.last!.longitude))!.along > stop.along + 300)
     #expect(plan.pathStops.map(\.name).prefix(3) == ["east10", "east20", "east30"])
+    #expect(plan.along == 100 && plan.pathStart == 0)
+    // Further on, the path starts `margin` behind the vehicle.
+    let later = try #require(TrackPlan.make(match: RouteMatch(shape: eastbound, along: 700, speed: 8), lat: routeLat, lon: 21.025))
+    #expect(later.along == 700 && later.pathStart == 700 - TrackPlan.margin)
+    #expect(abs(eastbound.project((later.path.first!.latitude, later.path.first!.longitude))!.along - later.pathStart) < 1)
 }
 
 @Test func trackPlanNeedsTheRouteToComePastYou() {

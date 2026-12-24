@@ -6,14 +6,14 @@
 <p>
   <strong>A free iPhone app for spotting Warsaw's buses and trams, like a Pokédex:<br>
   point the camera at one and its fleet number becomes a sticker.<br>
-  Almost 2,700 to catch.</strong>
+  About 2,700 to catch.</strong>
 </p>
 
 <p>
   <img src="https://img.shields.io/badge/iOS-18%2B-1d1d1f?style=flat-square&logo=apple&logoColor=white" alt="iOS 18 or later">
   <img src="https://img.shields.io/badge/Xcode-27-1d1d1f?style=flat-square&logo=xcode&logoColor=white" alt="Xcode 27">
   <img src="https://img.shields.io/badge/SwiftUI-1d1d1f?style=flat-square&logo=swift&logoColor=white" alt="SwiftUI">
-  <img src="https://img.shields.io/badge/fleet-2%20703%20vehicles-1d1d1f?style=flat-square" alt="2 703 vehicles">
+  <img src="https://img.shields.io/badge/fleet-about%202%20700%20vehicles-1d1d1f?style=flat-square" alt="About 2 700 vehicles">
 </p>
 
 <p>
@@ -52,7 +52,11 @@ your stop on the Lock Screen. **ME** keeps the score.
 [discussions](https://github.com/TheFilipcom4607/tabor/discussions).
 [CONTRIBUTING.md](CONTRIBUTING.md) says what makes a report or a pull request easy to act on.
 
-**Po polsku:** opis i instalacja na [thefilip.com/tabor](https://thefilip.com/tabor).
+**Website:** [zlaptabor.app/en](https://zlaptabor.app/en). Pictures of catches are on Instagram,
+[@zlaptabor](https://www.instagram.com/zlaptabor/).
+
+**Po polsku:** opis i instalacja na [zlaptabor.app](https://zlaptabor.app), a historie
+warszawskich autobusów i tramwajów na [blogu](https://zlaptabor.app/blog).
 
 Or build it yourself. Open the project in Xcode 27 and run it on your phone:
 
@@ -359,7 +363,7 @@ Each note is in our own words and links the tramwar.pl page it comes from.
 It lives on the phone and nowhere else: there's no account, nothing of yours
 goes to a server, and no iCloud sync for now. What the app does send (the live
 feed, the weather, Lock Screen tracking) is listed in the
-[privacy policy](https://thefilip.com/tabor/privacy). Settings › Backup exports the whole book as a ZIP: every
+[privacy policy](https://zlaptabor.app/privacy). Settings › Backup exports the whole book as a ZIP: every
 sighting, photo, sticker and hand-picked model. Importing a backup only adds
 what's missing, so importing the same file twice changes nothing.
 

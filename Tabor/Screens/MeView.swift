@@ -434,14 +434,14 @@ private final class MeFigures {
             let trophies = stats.rarest(catalog: catalog, limit: 3)
             var hitDepots = Set<String>()
             for v in stats.vehicles {
-                if let b = catalog.model(id: v.modelId)?.batch(containing: v.number) {
+                if let b = catalog.model(id: v.modelId)?.batch(containing: v.number), !b.depotName.isEmpty {
                     hitDepots.insert(b.depotCode + b.depotName)
                 }
             }
             var pinCount = 0
             var districtCounts: [String: Int] = [:]
-            for r in recs where r.latitude != nil && r.pairedWith == nil {
-                pinCount += 1
+            for r in recs where r.pairedWith == nil {
+                if r.latitude != nil { pinCount += 1 }
                 if let d = r.district { districtCounts[d, default: 0] += 1 }
             }
             let badges = bookState.cachedBadges(for: recs) ?? Achievements.evaluate(recs, catalog: catalog)
@@ -493,15 +493,11 @@ private final class MeFigures {
     }
 
     private static func wrappedPictures(for trophies: [OwnedVehicle], in sightings: [Sighting]) -> [String: (sticker: String?, photo: String?)] {
-        let wrapped = trophies.filter { !$0.wraps.isEmpty }
-        guard !wrapped.isEmpty else { return [:] }
-        var needed = Set(wrapped.map { "\($0.modelId)#\($0.number)" })
         var out: [String: (sticker: String?, photo: String?)] = [:]
-        for s in sightings where s.wrap != nil && s.hasPicture {
-            let key = "\(s.modelId)#\(s.number)"
-            guard needed.remove(key) != nil else { continue }
-            out[key] = (s.stickerFile, s.photoFile)
-            if needed.isEmpty { break }
+        for v in trophies where !v.wraps.isEmpty {
+            let worn = sightings.filter { $0.wrap != nil && $0.number == v.number && $0.modelId == v.modelId }
+            guard let s = worn.pictured(number: v.number, modelId: v.modelId) else { continue }
+            out["\(v.modelId)#\(v.number)"] = (s.stickerFile, s.photoFile)
         }
         return out
     }
@@ -1001,6 +997,7 @@ struct SettingsSheet: View {
     @State private var backingUp = false
     @State private var importing = false
     @State private var backupMessage: String?
+    @State private var deleteFailed = false
     @State private var storage: StorageUsage.Breakdown?
     @State private var showControlHowTo = false
     @State private var showWidgetHowTo = false
@@ -1187,6 +1184,7 @@ struct SettingsSheet: View {
         } message: {
             Text(backupMessage ?? "")
         }
+        .deleteFailedAlert($deleteFailed)
         .confirmationDialog("Delete all \(allSightings.count) catches?", isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("Delete everything in the book", role: .destructive) { wipeBook() }
         } message: {
@@ -1227,11 +1225,16 @@ extension SettingsSheet {
 extension SettingsSheet {
     /// Debug: start the book from scratch.
     func wipeBook() {
-        try? context.delete(model: Sighting.self)
-        try? context.delete(model: ManualAssignment.self)
-        try? context.save()
-        PhotoStore.deleteAll()
         Haptics.shared.nope()
+        // Row by row: on a full phone `delete(model:)` does nothing and doesn't say so, and the
+        // photos went anyway.
+        manual.forEach { context.delete($0) }
+        do {
+            try context.remove(allSightings)
+        } catch {
+            return deleteFailed = true
+        }
+        PhotoStore.deleteAll()
         Task { await measureStorage() }
     }
 }
@@ -1260,7 +1263,7 @@ extension SettingsSheet {
                 .font(TaborFont.grotesk(15, 600))
                 .foregroundStyle(Palette.ink)
             // GitHub first (#127): an issue form asks for what a fix needs, and others can see it.
-            Text("Something broken, or a bus it got wrong? Open an issue on GitHub, or write to me:")
+            Text("Something broken, a bus it got wrong, or an idea? Open an issue on GitHub, or write to me:")
                 .multilineTextAlignment(.center)
             Link("GitHub issues", destination: URL(string: "https://github.com/TheFilipcom4607/tabor/issues/new/choose")!)
                 .font(TaborFont.grotesk(14, 600))
@@ -1270,6 +1273,10 @@ extension SettingsSheet {
                 .foregroundStyle(Palette.yellow)
             // "Public", not "open source": the repo has no licence, so the code isn't free to reuse.
             Text("TABOR's code is public on [GitHub](https://github.com/TheFilipcom4607/tabor).")
+                .multilineTextAlignment(.center)
+                .padding(.top, 6)
+            // The Polish text links the Polish page.
+            Text("TABOR has a [website](https://zlaptabor.app/en), and a [blog](https://zlaptabor.app/blog) in Polish.")
                 .multilineTextAlignment(.center)
                 .padding(.top, 6)
             // The testers whose GitHub issues shaped the app (#76). Handles, so never translated.
@@ -1348,10 +1355,20 @@ extension SettingsSheet {
             let result = await Task.detached { Result { try BackupService.read(url) } }.value
             backingUp = false
             do {
-                let added = try context.restore(try result.get(), into: allSightings, manual: manual)
+                let (manifest, damaged, written) = try result.get()
+                let added: Int
+                do {
+                    added = try context.restore(manifest, into: allSightings, manual: manual)
+                } catch {
+                    written.forEach(PhotoStore.delete)
+                    throw error
+                }
                 Haptics.shared.completed()
                 backupMessage = added == 0 ? String(localized: "Everything in that backup is already in your book.")
                     : String(localized: "Added \(added) sightings to your book.")
+                if damaged > 0 {
+                    backupMessage! += " " + String(localized: "\(damaged) pictures in the backup were damaged and got left out.")
+                }
                 await measureStorage()
             } catch {
                 backupMessage = String(localized: "Couldn't import: \(error.localizedDescription)")

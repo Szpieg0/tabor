@@ -123,8 +123,9 @@ struct ShareCard: View {
                 .padding(.vertical, 14)
 
             HStack(spacing: 16) {
-                if let model {
-                    let total = model.counts(number) ? model.progressFleet : model.fleet
+                // Nothing to show off when the only one is a number put on the model by hand.
+                if let model, owned > 0 {
+                    let total = model.countsApart(number) ? model.fleet : model.progressFleet
                     VStack(alignment: .leading, spacing: 8) {
                         (Text("\(owned)").foregroundStyle(Palette.ink)
                             + Text(" / \(total) IN MY BOOK").foregroundStyle(Palette.routeInk))
@@ -251,7 +252,10 @@ struct BadgeShare {
         guard let image = renderer.uiImage else { return nil }
 
         // Whole sentences, and none that say "I earned" (Polish would need a gender for that).
-        let text = badge.tiered
+        // Platinum has a sentence of its own: the only medal whose name changes in it (PLATYNĘ).
+        let text = badge.tiered && badge.medal == .platinum
+            ? String(localized: "I got PLATINUM in the \(badge.title) badge!")
+            : badge.tiered
             ? String(localized: "I got \(badge.medal.name) in the \(badge.title) badge!")
             : String(localized: "I got the \(badge.title) badge!")
         return BadgeShare(image: image, title: badge.title, message: ShareInvite.badge.message("\(text) 🏅 — TABOR"))
